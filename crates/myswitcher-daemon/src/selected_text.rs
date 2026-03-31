@@ -109,7 +109,6 @@ mod tests {
             active_layout: Layout::EnUs,
             backend_name: "test".to_string(),
             last_error: None,
-            health_tracker: None,
         }
     }
 

@@ -64,6 +64,22 @@ impl BackendHealth {
     /// assert!(health.is_healthy());
     /// ```
     pub fn new(max_failures: u32, timeout_ms: u64) -> Self {
+        // Validate timeout_ms - 0 is not allowed
+        let timeout_ms = if timeout_ms == 0 {
+            eprintln!("warning: timeout_ms=0 is not allowed, using default 1000ms");
+            1000
+        } else {
+            timeout_ms
+        };
+
+        // Validate max_failures - 0 is not allowed, use default 3
+        let max_failures = if max_failures == 0 {
+            eprintln!("warning: max_failures=0 is not allowed, using default 3");
+            3
+        } else {
+            max_failures
+        };
+
         Self {
             inner: Arc::new(Mutex::new(HealthInner {
                 last_event_time: None,
@@ -157,11 +173,15 @@ impl BackendHealth {
     /// `true` if recovery was attempted (backend was unhealthy),
     /// `false` if backend was already healthy.
     pub fn attempt_recovery(&self) -> bool {
-        if self.is_healthy() {
+        let mut inner = self.inner.lock();
+
+        // Check health inside lock to avoid race condition
+        let is_healthy = self.is_healthy_inner(&inner);
+
+        if is_healthy {
             return false;
         }
 
-        let mut inner = self.inner.lock();
         warn!(
             "attempting backend recovery: consecutive_failures={}, error_count={}",
             inner.consecutive_failures, inner.error_count

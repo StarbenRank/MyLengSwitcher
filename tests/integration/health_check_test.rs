@@ -183,16 +183,37 @@ fn test_recovery_scenario() {
     assert!(health.is_healthy(), "should be healthy after recovery");
 }
 
-/// Test that zero max_failures means immediate unhealthy on first failure.
+/// Test that zero max_failures uses default value of 3.
 #[test]
-fn test_zero_max_failures() {
+fn test_zero_max_failures_uses_default() {
+    // max_failures=0 is not allowed, should use default value of 3
     let health = BackendHealth::new(0, 1000);
-
+    let stats = health.get_stats();
+    
+    // Should use default max_failures=3
+    assert_eq!(stats.max_failures, 3);
+    
+    // Should be healthy initially
+    assert!(health.is_healthy());
+    
+    // Should become unhealthy after 3 failures (not immediately)
     health.mark_failure();
-    assert!(
-        !health.is_healthy(),
-        "should be unhealthy immediately with max_failures=0"
-    );
+    health.mark_failure();
+    assert!(health.is_healthy());
+    
+    health.mark_failure();
+    assert!(!health.is_healthy(), "should be unhealthy after 3 failures with default max_failures");
+}
+
+/// Test that zero timeout_ms uses default value of 1000ms.
+#[test]
+fn test_zero_timeout_uses_default() {
+    // timeout_ms=0 is not allowed, should use default value of 1000ms
+    let health = BackendHealth::new(3, 0);
+    let stats = health.get_stats();
+    
+    // Should use default timeout=1000ms
+    assert_eq!(stats.timeout, Duration::from_millis(1000));
 }
 
 /// Test thread-safety: multiple threads marking success/failure.
@@ -241,4 +262,48 @@ fn test_get_stats_snapshot() {
     assert_eq!(stats1.error_count, stats2.error_count);
     assert_eq!(stats1.consecutive_failures, stats2.consecutive_failures);
     assert_eq!(stats1.is_healthy, stats2.is_healthy);
+}
+
+/// Test that attempt_recovery returns true when backend is unhealthy.
+#[test]
+fn test_attempt_recovery_returns_true_when_unhealthy() {
+    let health = BackendHealth::new(2, 1000);
+
+    // Make backend unhealthy
+    health.mark_failure();
+    health.mark_failure();
+    assert!(!health.is_healthy());
+
+    // Recovery should return true
+    assert!(health.attempt_recovery());
+    assert!(health.is_healthy());
+}
+
+/// Test that attempt_recovery returns false when backend is healthy.
+#[test]
+fn test_attempt_recovery_returns_false_when_healthy() {
+    let health = BackendHealth::new(3, 1000);
+
+    // Backend is healthy
+    assert!(health.is_healthy());
+
+    // Recovery should return false
+    assert!(!health.attempt_recovery());
+}
+
+/// Test that attempt_recovery resets consecutive_failures.
+#[test]
+fn test_attempt_recovery_resets_consecutive_failures() {
+    let health = BackendHealth::new(2, 1000);
+
+    health.mark_failure();
+    health.mark_failure();
+
+    let stats_before = health.get_stats();
+    assert_eq!(stats_before.consecutive_failures, 2);
+
+    health.attempt_recovery();
+
+    let stats_after = health.get_stats();
+    assert_eq!(stats_after.consecutive_failures, 0);
 }

@@ -46,7 +46,9 @@ use chrono::{DateTime, Utc};
 use myswitcher_core::Layout;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 /// Statistics tracked for crash recovery and diagnostics.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -124,6 +126,10 @@ impl CrashRecoveryManager {
 
     /// Save the current daemon state to the crash state file.
     ///
+    /// This method uses atomic write via temp file + rename to ensure
+    /// the crash state file is not corrupted if the daemon crashes
+    /// during the write operation.
+    ///
     /// # Arguments
     ///
     /// * `state` - The current daemon state to save.
@@ -140,15 +146,27 @@ impl CrashRecoveryManager {
             })?;
         }
 
-        // Serialize and write the state
-        let payload =
-            serde_json::to_string_pretty(state).context("failed to serialize crash state")?;
-        fs::write(&self.crash_path, payload).with_context(|| {
-            format!(
-                "failed to write crash state to {}",
-                self.crash_path.display()
-            )
-        })
+        // Atomic write via temp file + rename
+        let write_dir = self.crash_path.parent().unwrap_or_else(|| Path::new("."));
+        let temp_file = NamedTempFile::new_in(write_dir)
+            .with_context(|| "failed to create temp file for crash state")?;
+
+        {
+            let mut writer = temp_file.as_file();
+            serde_json::to_writer_pretty(&mut writer, state)
+                .context("failed to serialize crash state")?;
+            writer.flush().context("failed to flush temp file")?;
+            writer
+                .sync_all()
+                .context("failed to sync temp file to disk")?;
+        }
+
+        // Atomic rename
+        temp_file
+            .persist(&self.crash_path)
+            .with_context(|| format!("failed to persist crash state to {}", self.crash_path.display()))?;
+
+        Ok(())
     }
 
     /// Check if a crash state file exists.
@@ -215,7 +233,10 @@ impl Drop for CrashRecoveryManager {
     /// gracefully. If the daemon crashes, the `Drop` implementation
     /// may not run, leaving the crash state for recovery on next startup.
     fn drop(&mut self) {
-        let _ = self.clear_crash_state();
+        if let Err(error) = self.clear_crash_state() {
+            // Log the error but don panic in Drop
+            eprintln!("warning: failed to clear crash state on drop: {error}");
+        }
     }
 }
 

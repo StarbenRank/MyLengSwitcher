@@ -17,6 +17,7 @@ evdev.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile = "3.10"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -24,9 +25,6 @@ myswitcher-config = { path = "../myswitcher-config" }
 myswitcher-core = { path = "../myswitcher-core" }
 myswitcher-ipc = { path = "../myswitcher-ipc" }
 myswitcher-platform = { path = "../myswitcher-platform" }
-
-[dev-dependencies]
-tempfile = "3.10"
 
 [[bin]]
 name = "myswitcherd"

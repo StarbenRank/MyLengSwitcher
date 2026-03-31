@@ -154,18 +154,32 @@ async fn main() -> Result<()> {
 
     info!("myswitcherd is running; socket={}", socket_path.display());
 
-    // Start periodic crash state saving
+    // Start periodic crash state saving with proper shutdown handling
     let crash_save_app = app.clone();
     let crash_save_manager = Arc::new(crash_manager);
+    
+    // Channel for stopping periodic task
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    
     let save_handle = tokio::spawn({
-        let crash_save_manager = crash_save_manager.clone();
+        let crash_save_manager = Arc::clone(&crash_save_manager);
+        let crash_save_app = Arc::clone(&crash_save_app);
         async move {
             let mut interval = time::interval(CRASH_SAVE_INTERVAL);
+            tokio::pin!(stop_rx);
             loop {
-                interval.tick().await;
-                let app = crash_save_app.lock();
-                if let Err(error) = app.save_crash_state(&crash_save_manager) {
-                    error!("failed to save crash state: {error:#}");
+                tokio::select! {
+                    _ = interval.tick() => {
+                        let app = crash_save_app.lock();
+                        if let Err(error) = app.save_crash_state(&crash_save_manager) {
+                            error!("failed to save crash state: {error:#}");
+                        }
+                    }
+                    _ = &mut stop_rx => {
+                        // Received stop signal - exit the loop
+                        info!("stopping periodic crash save task");
+                        break;
+                    }
                 }
             }
         }
@@ -202,8 +216,9 @@ async fn main() -> Result<()> {
         }
     }
 
-    // Abort periodic save task
-    save_handle.abort();
+    // Stop periodic save task gracefully
+    let _ = stop_tx.send(());  // Send stop signal
+    save_handle.await.ok();
 
     server.abort();
     let _ = std::fs::remove_file(&socket_path);

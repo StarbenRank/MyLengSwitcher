@@ -1,17 +1,26 @@
 use std::{
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use myswitcher_config::{load_json_or_default, AppConfig, AppPaths, BackendMode};
-use myswitcher_daemon::{app::DaemonApp, interactive::spawn_backend_thread, stats::DaemonStats};
+use myswitcher_daemon::{
+    app::DaemonApp, crash_recovery::CrashRecoveryManager, interactive::spawn_backend_thread,
+    stats::DaemonStats,
+};
 use myswitcher_ipc::{read_message, write_message, ClientRequest, DaemonResponse};
 use myswitcher_platform::StdinDemoBackend;
 use parking_lot::Mutex;
-use tokio::{net::UnixListener, signal};
-use tracing::{error, info};
+use tokio::{
+    net::UnixListener,
+    signal,
+    signal::unix::{signal as unix_signal, SignalKind},
+    time,
+};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -40,6 +49,9 @@ impl RunMode {
     }
 }
 
+/// Interval for periodic crash state saving.
+const CRASH_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -49,6 +61,26 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let paths = AppPaths::resolve()?;
     paths.ensure()?;
+
+    // Initialize crash recovery manager
+    let crash_manager = CrashRecoveryManager::new(paths.state_dir.clone());
+
+    // Check for previous crash
+    if crash_manager.has_crash_state()? {
+        if let Some(crash_state) = crash_manager.load_crash_state()? {
+            warn!(
+                "crash detected: previous session ended at {}, layout={:?}, backend={}",
+                crash_state.timestamp, crash_state.active_layout, crash_state.backend_name
+            );
+            info!(
+                "crash stats: corrections={}, keystrokes={}, false_positives={}, uptime={}s",
+                crash_state.stats.total_corrections,
+                crash_state.stats.total_keystrokes,
+                crash_state.stats.false_positives,
+                crash_state.stats.uptime_seconds
+            );
+        }
+    }
 
     let config_path = args
         .config
@@ -121,18 +153,61 @@ async fn main() -> Result<()> {
     }
 
     info!("myswitcherd is running; socket={}", socket_path.display());
-    signal::ctrl_c()
-        .await
-        .context("failed to wait for ctrl-c")?;
+
+    // Start periodic crash state saving
+    let crash_save_app = app.clone();
+    let crash_save_manager = Arc::new(crash_manager);
+    let save_handle = tokio::spawn({
+        let crash_save_manager = crash_save_manager.clone();
+        async move {
+            let mut interval = time::interval(CRASH_SAVE_INTERVAL);
+            loop {
+                interval.tick().await;
+                let app = crash_save_app.lock();
+                if let Err(error) = app.save_crash_state(&crash_save_manager) {
+                    error!("failed to save crash state: {error:#}");
+                }
+            }
+        }
+    });
+
+    // Wait for shutdown signal
+    let mut sigint = unix_signal(SignalKind::interrupt())?;
+    let mut sigterm = unix_signal(SignalKind::terminate())?;
+
+    tokio::select! {
+        _ = signal::ctrl_c() => {
+            info!("received ctrl-c");
+        }
+        _ = sigint.recv() => {
+            info!("received SIGINT");
+        }
+        _ = sigterm.recv() => {
+            info!("received SIGTERM");
+        }
+    }
+
+    // Graceful shutdown
     backend_stop.store(true, std::sync::atomic::Ordering::Relaxed);
 
+    // Save final state before clearing crash state
     {
         let app = app.lock();
-        app.persist()?;
+        if let Err(error) = app.persist() {
+            error!("failed to persist state on shutdown: {error:#}");
+        }
+        // Clear crash state on graceful shutdown
+        if let Err(error) = crash_save_manager.clear_crash_state() {
+            warn!("failed to clear crash state on shutdown: {error:#}");
+        }
     }
+
+    // Abort periodic save task
+    save_handle.abort();
 
     server.abort();
     let _ = std::fs::remove_file(&socket_path);
+    info!("myswitcherd shutdown complete");
     Ok(())
 }
 

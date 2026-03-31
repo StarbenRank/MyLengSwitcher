@@ -5,9 +5,11 @@
 //! selected text conversion.
 
 pub mod app;
+pub mod crash_recovery;
 pub mod interactive;
 pub mod selected_text;
 pub mod stats;
 
 pub use app::DaemonApp;
+pub use crash_recovery::{CrashRecoveryManager, CrashState, CrashStats};
 pub use stats::DaemonStats;

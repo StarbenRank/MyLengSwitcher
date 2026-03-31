@@ -6,6 +6,7 @@ use myswitcher_core::{Decision, DecisionContext, DecisionEngine, FieldKind, Layo
 use myswitcher_ipc::{ClientRequest, DaemonResponse, DaemonStatus};
 use myswitcher_platform::is_boundary;
 
+use crate::crash_recovery::{CrashRecoveryManager, CrashState, CrashStats};
 use crate::selected_text::convert_selected_text_auto;
 use crate::stats::DaemonStats;
 
@@ -185,5 +186,35 @@ impl DaemonApp {
         );
 
         decision.replacement.unwrap_or_else(|| token.to_string())
+    }
+
+    /// Save the current daemon state for crash recovery.
+    ///
+    /// This method creates a snapshot of the current daemon state
+    /// and saves it using the provided crash recovery manager.
+    ///
+    /// # Arguments
+    ///
+    /// * `manager` - The crash recovery manager to use for saving.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(())` if the state was saved successfully.
+    /// * `Err(anyhow::Error)` if saving failed.
+    pub fn save_crash_state(&self, manager: &CrashRecoveryManager) -> Result<()> {
+        let state = CrashState {
+            timestamp: chrono::Utc::now(),
+            active_layout: self.active_layout,
+            auto_switch_enabled: self.auto_switch,
+            current_token: String::new(),
+            backend_name: self.backend_name.clone(),
+            stats: CrashStats {
+                total_corrections: self.stats.snapshot().total_corrections,
+                total_keystrokes: self.stats.snapshot().total_keystrokes,
+                false_positives: self.stats.snapshot().false_positives,
+                uptime_seconds: self.stats.snapshot().uptime_seconds,
+            },
+        };
+        manager.save_state(&state)
     }
 }

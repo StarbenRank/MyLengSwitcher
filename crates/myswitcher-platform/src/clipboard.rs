@@ -109,7 +109,7 @@ impl ClipboardBackend {
             if start.elapsed() > timeout {
                 // Kill the process on timeout
                 let _ = child.kill();
-                let _ = child.wait();  // Wait for cleanup to prevent zombie processes
+                let _ = child.wait(); // Wait for cleanup to prevent zombie processes
                 return Err(ClipboardError::Timeout);
             }
 

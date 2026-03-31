@@ -5,7 +5,9 @@
 
 use myswitcher_config::{AppConfig, AppPaths};
 use myswitcher_core::{EngineConfig, ExceptionSet, Layout, LearningStore};
-use myswitcher_daemon::{app::DaemonApp, selected_text::convert_selected_text_auto, stats::DaemonStats};
+use myswitcher_daemon::{
+    app::DaemonApp, selected_text::convert_selected_text_auto, stats::DaemonStats,
+};
 use myswitcher_platform::{
     clear_selection, get_clipboard_backend, get_selection, set_selection, ClipboardBackend,
     ClipboardError, ClipboardResult, DEFAULT_SELECTION_TIMEOUT_MS,

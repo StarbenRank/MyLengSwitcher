@@ -55,6 +55,14 @@ pub struct StatsSnapshot {
     pub bypassed_contexts: u64,
     pub backend_failures: u64,
     pub selected_text_conversions: u64,
+    /// Total number of corrections (alias for corrected_words).
+    pub total_corrections: u64,
+    /// Total number of keystrokes processed.
+    pub total_keystrokes: u64,
+    /// Number of false positive corrections.
+    pub false_positives: u64,
+    /// Total uptime in seconds.
+    pub uptime_seconds: u64,
 }
 
 pub async fn request(path: &Path, message: &ClientRequest) -> Result<DaemonResponse> {

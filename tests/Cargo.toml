@@ -24,3 +24,7 @@ path = "integration/selected_text_test.rs"
 [[test]]
 name = "crash_recovery_test"
 path = "integration/crash_recovery_test.rs"
+
+[[test]]
+name = "health_check_test"
+path = "integration/health_check_test.rs"

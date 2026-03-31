@@ -136,6 +136,7 @@ fn test_convert_selected_text_no_backend() {
         active_layout: Layout::EnUs,
         backend_name: "test".to_string(),
         last_error: None,
+        health_tracker: None,
     };
 
     // This should not panic even if no backend is available
@@ -217,6 +218,7 @@ fn test_convert_selected_text_updates_stats() {
         active_layout: Layout::EnUs,
         backend_name: "test".to_string(),
         last_error: None,
+        health_tracker: None,
     };
 
     let initial_count = app.stats.snapshot().selected_text_conversions;

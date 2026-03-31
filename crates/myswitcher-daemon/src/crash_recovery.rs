@@ -162,9 +162,12 @@ impl CrashRecoveryManager {
         }
 
         // Atomic rename
-        temp_file
-            .persist(&self.crash_path)
-            .with_context(|| format!("failed to persist crash state to {}", self.crash_path.display()))?;
+        temp_file.persist(&self.crash_path).with_context(|| {
+            format!(
+                "failed to persist crash state to {}",
+                self.crash_path.display()
+            )
+        })?;
 
         Ok(())
     }

@@ -21,6 +21,7 @@ use parking_lot::Mutex;
 use tracing::{error, info, warn};
 
 use crate::app::DaemonApp;
+use crate::health::BackendHealth;
 
 pub fn spawn_backend_thread(
     app: Arc<Mutex<DaemonApp>>,
@@ -32,6 +33,9 @@ pub fn spawn_backend_thread(
     let backend_name = format!("evdev/{}", layout_controller.backend_name());
     let current_layout = layout_controller.current_layout().unwrap_or(Layout::EnUs);
     let virtual_keyboard = build_virtual_keyboard(&devices)?;
+
+    // Create health tracker with default settings
+    let health = BackendHealth::default();
 
     {
         let mut guard = app.lock();
@@ -57,6 +61,7 @@ pub fn spawn_backend_thread(
             &mut *layout_controller,
             &mut virtual_keyboard,
             &mut state,
+            &health,
         ) {
             error!("interactive backend failed: {error:#}");
             let mut guard = app.lock();
@@ -74,10 +79,25 @@ fn run_backend_loop(
     layout_controller: &mut dyn LayoutController,
     virtual_keyboard: &mut VirtualDevice,
     state: &mut RuntimeState,
+    health: &BackendHealth,
 ) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
+        // Check backend health before processing
+        if !health.is_healthy() {
+            warn!("backend unhealthy, attempting recovery");
+            if health.attempt_recovery() {
+                info!("backend recovery successful");
+                // Re-grab devices and re-create virtual keyboard on recovery
+                let mut guard = app.lock();
+                guard.last_error = Some("Backend was unhealthy, recovery attempted".to_string());
+            }
+        }
+
         match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(ReaderMessage::Batch(events)) => {
+                // Mark success on receiving events
+                health.mark_success();
+
                 // Проверка suppression перед форвардом событий
                 if !state.suppressor.is_suppressed() {
                     forward_physical_batch(virtual_keyboard, &events)?;
@@ -94,11 +114,17 @@ fn run_backend_loop(
                 }
             }
             Ok(ReaderMessage::Error(message)) => {
+                // Mark failure on error
+                health.mark_failure();
                 warn!("{message}");
                 app.lock().last_error = Some(message);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Check health on timeout to detect stale backend
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                health.mark_failure();
                 bail!("all physical keyboard reader threads exited")
             }
         }

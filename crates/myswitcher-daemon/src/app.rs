@@ -7,6 +7,7 @@ use myswitcher_ipc::{ClientRequest, DaemonResponse, DaemonStatus};
 use myswitcher_platform::is_boundary;
 
 use crate::crash_recovery::{CrashRecoveryManager, CrashState, CrashStats};
+use crate::health::BackendHealth;
 use crate::selected_text::convert_selected_text_auto;
 use crate::stats::DaemonStats;
 
@@ -21,6 +22,7 @@ pub struct DaemonApp {
     pub active_layout: Layout,
     pub backend_name: String,
     pub last_error: Option<String>,
+    pub health_tracker: Option<BackendHealth>,
 }
 
 impl DaemonApp {
@@ -39,6 +41,7 @@ impl DaemonApp {
             active_layout: Layout::EnUs,
             backend_name: "idle".to_string(),
             last_error: None,
+            health_tracker: None,
         })
     }
 
@@ -54,6 +57,56 @@ impl DaemonApp {
 
     pub fn set_backend_name(&mut self, name: impl Into<String>) {
         self.backend_name = name.into();
+    }
+
+    /// Set the backend health tracker.
+    ///
+    /// This is called by the interactive backend when it starts.
+    pub fn set_health_tracker(&mut self, health: BackendHealth) {
+        self.health_tracker = Some(health);
+    }
+
+    /// Get the current health status.
+    ///
+    /// Returns `true` if the backend is healthy, `false` otherwise.
+    /// Returns `true` if no health tracker is set (assumes healthy).
+    pub fn is_backend_healthy(&self) -> bool {
+        self.health_tracker
+            .as_ref()
+            .map(|h| h.is_healthy())
+            .unwrap_or(true)
+    }
+
+    /// Get health statistics.
+    ///
+    /// Returns `None` if no health tracker is set.
+    pub fn get_health_stats(&self) -> Option<crate::health::HealthStats> {
+        self.health_tracker.as_ref().map(|h| h.get_stats())
+    }
+
+    /// Mark a backend success event.
+    pub fn mark_backend_success(&self) {
+        if let Some(ref health) = self.health_tracker {
+            health.mark_success();
+        }
+    }
+
+    /// Mark a backend failure event.
+    pub fn mark_backend_failure(&self) {
+        if let Some(ref health) = self.health_tracker {
+            health.mark_failure();
+        }
+    }
+
+    /// Attempt backend recovery.
+    ///
+    /// Returns `true` if recovery was attempted.
+    pub fn attempt_backend_recovery(&self) -> bool {
+        if let Some(ref health) = self.health_tracker {
+            health.attempt_recovery()
+        } else {
+            false
+        }
     }
 
     pub fn process_token(&mut self, token: &str, context: DecisionContext) -> Decision {

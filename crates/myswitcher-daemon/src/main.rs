@@ -157,10 +157,10 @@ async fn main() -> Result<()> {
     // Start periodic crash state saving with proper shutdown handling
     let crash_save_app = app.clone();
     let crash_save_manager = Arc::new(crash_manager);
-    
+
     // Channel for stopping periodic task
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-    
+
     let save_handle = tokio::spawn({
         let crash_save_manager = Arc::clone(&crash_save_manager);
         let crash_save_app = Arc::clone(&crash_save_app);
@@ -217,7 +217,7 @@ async fn main() -> Result<()> {
     }
 
     // Stop periodic save task gracefully
-    let _ = stop_tx.send(());  // Send stop signal
+    let _ = stop_tx.send(()); // Send stop signal
     save_handle.await.ok();
 
     server.abort();

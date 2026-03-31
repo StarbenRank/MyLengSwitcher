@@ -130,6 +130,17 @@ fn handle_event(
         return Ok(());
     }
 
+    // Проверка hotkey для конвертации выделенного текста (Ctrl+Pause)
+    if key == Key::KEY_PAUSE && state.modifiers.ctrl {
+        info!("Ctrl+Pause pressed, triggering selected text conversion");
+        let mut guard = app.lock();
+        if let Err(e) = guard.handle_convert_selection() {
+            warn!("Failed to convert selected text: {}", e);
+            guard.last_error = Some(format!("Selected text conversion failed: {}", e));
+        }
+        return Ok(());
+    }
+
     if key == Key::KEY_BACKSPACE {
         state.pop_token_char();
         return Ok(());

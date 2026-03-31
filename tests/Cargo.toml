@@ -1,0 +1,13 @@
+[package]
+name = "myswitcher-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dev-dependencies]
+myswitcher-platform = { path = "../crates/myswitcher-platform" }
+
+[[test]]
+name = "injection_suppression_test"
+path = "integration/injection_suppression_test.rs"

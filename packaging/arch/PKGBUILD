@@ -1,0 +1,33 @@
+pkgname=myswitcher
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Offline ru/en keyboard layout auto-switcher for Linux"
+arch=("x86_64")
+url="https://example.invalid/myswitcher"
+license=("MIT")
+depends=("glibc" "gtk3" "libappindicator" "xdotool" "xorg-setxkbmap" "libxkbcommon" "wayland")
+makedepends=("cargo" "pkgconf")
+source=()
+sha256sums=()
+
+build() {
+  local repo_dir
+  repo_dir="$(realpath "${startdir}/../..")"
+  cd "${repo_dir}"
+  cargo build --release --workspace
+}
+
+package() {
+  local repo_dir
+  repo_dir="$(realpath "${startdir}/../..")"
+  cd "${repo_dir}"
+
+  install -Dm755 "target/release/myswitcherd" "${pkgdir}/usr/bin/myswitcherd"
+  install -Dm755 "target/release/myswitcher" "${pkgdir}/usr/bin/myswitcher"
+  install -Dm755 "target/release/myswitcher-gui" "${pkgdir}/usr/bin/myswitcher-gui"
+
+  install -Dm644 "assets/default-config.toml" "${pkgdir}/usr/share/myswitcher/default-config.toml"
+  install -Dm644 "assets/myswitcher.desktop" "${pkgdir}/usr/share/applications/myswitcher.desktop"
+  install -Dm644 "assets/icon.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/myswitcher.svg"
+  install -Dm644 "systemd/myswitcherd.service" "${pkgdir}/usr/lib/systemd/user/myswitcherd.service"
+}

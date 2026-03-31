@@ -1,0 +1,75 @@
+use crate::{
+    casing::{self, CasePattern},
+    models::{DecisionContext, FieldKind},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Natural,
+    Url,
+    Email,
+    FilePath,
+    Flag,
+    Identifier,
+    Mixed,
+}
+
+pub fn classify_token(token: &str) -> TokenKind {
+    if token.contains("://") || token.starts_with("www.") {
+        return TokenKind::Url;
+    }
+
+    if token.contains('@') && token.contains('.') {
+        return TokenKind::Email;
+    }
+
+    if token.starts_with('-') && token.len() > 1 {
+        return TokenKind::Flag;
+    }
+
+    if token.contains('/') || token.contains('\\') || token.starts_with("~/") {
+        return TokenKind::FilePath;
+    }
+
+    if token.contains('_')
+        || token.chars().any(|ch| ch.is_ascii_digit())
+        || token
+            .chars()
+            .any(|ch| matches!(ch, '=' | ':' | '$' | '{' | '}' | '#'))
+    {
+        return TokenKind::Identifier;
+    }
+
+    if matches!(casing::detect_pattern(token), CasePattern::Mixed) {
+        return TokenKind::Mixed;
+    }
+
+    TokenKind::Natural
+}
+
+pub fn looks_technical(token: &str) -> bool {
+    !matches!(classify_token(token), TokenKind::Natural)
+}
+
+pub fn unsafe_for_auto(context: &DecisionContext) -> bool {
+    matches!(
+        context.field_kind,
+        FieldKind::Terminal | FieldKind::CodeEditor | FieldKind::Password
+    )
+}
+
+pub fn unsafe_even_for_manual(context: &DecisionContext) -> bool {
+    matches!(context.field_kind, FieldKind::Password)
+}
+
+pub fn technical_penalty(token: &str) -> f32 {
+    match classify_token(token) {
+        TokenKind::Natural => 0.0,
+        TokenKind::Mixed => -0.9,
+        TokenKind::Identifier => -2.2,
+        TokenKind::Flag => -2.6,
+        TokenKind::FilePath => -3.0,
+        TokenKind::Url => -3.4,
+        TokenKind::Email => -3.4,
+    }
+}

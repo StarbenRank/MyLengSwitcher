@@ -1,0 +1,25 @@
+[package]
+name = "myswitcher-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+evdev.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+myswitcher-config = { path = "../myswitcher-config" }
+myswitcher-core = { path = "../myswitcher-core" }
+myswitcher-ipc = { path = "../myswitcher-ipc" }
+myswitcher-platform = { path = "../myswitcher-platform" }
+
+[[bin]]
+name = "myswitcherd"
+path = "src/main.rs"

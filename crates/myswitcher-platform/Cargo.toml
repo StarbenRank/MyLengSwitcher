@@ -1,0 +1,14 @@
+[package]
+name = "myswitcher-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+evdev.workspace = true
+parking_lot.workspace = true
+myswitcher-config = { path = "../myswitcher-config" }
+myswitcher-core = { path = "../myswitcher-core" }
+

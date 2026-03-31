@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=MySwitcher
+Comment=Launch MySwitcher from this project folder
+Exec=/home/maxpc/Документы/MySwitcher/run-myswitcher.sh
+TryExec=/home/maxpc/Документы/MySwitcher/run-myswitcher.sh
+Path=/home/maxpc/Документы/MySwitcher
+Icon=/home/maxpc/Документы/MySwitcher/assets/icon.svg
+Terminal=false
+StartupNotify=true
+Categories=Utility;
+Keywords=keyboard;layout;input;switcher;

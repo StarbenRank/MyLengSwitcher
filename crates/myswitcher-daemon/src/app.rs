@@ -1,0 +1,172 @@
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use myswitcher_config::{load_learning, save_json, AppConfig, AppPaths};
+use myswitcher_core::{Decision, DecisionContext, DecisionEngine, FieldKind, Layout};
+use myswitcher_ipc::{ClientRequest, DaemonResponse, DaemonStatus};
+use myswitcher_platform::is_boundary;
+
+use crate::stats::DaemonStats;
+
+#[derive(Debug)]
+pub struct DaemonApp {
+    pub config: AppConfig,
+    pub config_path: PathBuf,
+    pub paths: AppPaths,
+    pub engine: DecisionEngine,
+    pub stats: DaemonStats,
+    pub auto_switch: bool,
+    pub active_layout: Layout,
+    pub backend_name: String,
+    pub last_error: Option<String>,
+}
+
+impl DaemonApp {
+    pub fn load(config_path: PathBuf, paths: AppPaths, stats: DaemonStats) -> Result<Self> {
+        let config = AppConfig::load_or_default(&config_path)?;
+        let learning = load_learning(&paths.learning_path)?;
+        let engine = DecisionEngine::new(config.engine_config(), config.exception_set(), learning);
+
+        Ok(Self {
+            auto_switch: config.general.auto_switch,
+            config,
+            config_path,
+            paths,
+            engine,
+            stats,
+            active_layout: Layout::EnUs,
+            backend_name: "idle".to_string(),
+            last_error: None,
+        })
+    }
+
+    pub fn status(&self, mode: &str) -> DaemonStatus {
+        DaemonStatus {
+            mode: mode.to_string(),
+            auto_switch: self.auto_switch,
+            active_layout: self.active_layout,
+            backend_name: self.backend_name.clone(),
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    pub fn set_backend_name(&mut self, name: impl Into<String>) {
+        self.backend_name = name.into();
+    }
+
+    pub fn process_token(&mut self, token: &str, context: DecisionContext) -> Decision {
+        if !self.auto_switch && !context.manual {
+            return Decision::keep(
+                myswitcher_core::DecisionReason::AlreadyBestCandidate,
+                "automatic switching is disabled",
+            );
+        }
+
+        let decision = self.engine.decide(token, &context);
+        self.stats.record(&decision, context.manual);
+
+        if let Some(replacement) = decision.replacement.as_deref() {
+            if context.manual {
+                let layout = decision.target_layout.unwrap_or(context.active_layout);
+                self.engine.observe_user_choice(token, replacement, layout);
+            }
+        }
+
+        if let Some(layout) = decision.target_layout {
+            self.active_layout = layout;
+        }
+
+        decision
+    }
+
+    pub fn process_text_stream(&mut self, input: &str) -> String {
+        let mut output = String::with_capacity(input.len());
+        let mut token = String::new();
+
+        for ch in input.chars() {
+            if is_boundary(ch) {
+                output.push_str(&self.resolve_buffered_token(&token));
+                token.clear();
+                output.push(ch);
+            } else {
+                token.push(ch);
+            }
+        }
+
+        output.push_str(&token);
+        output
+    }
+
+    pub fn handle_request(&mut self, request: ClientRequest, mode: &str) -> DaemonResponse {
+        match request {
+            ClientRequest::Ping => DaemonResponse::Pong,
+            ClientRequest::Status => DaemonResponse::Status(self.status(mode)),
+            ClientRequest::Stats => DaemonResponse::Stats(self.stats.snapshot()),
+            ClientRequest::SetAutoSwitch { enabled } => {
+                self.auto_switch = enabled;
+                self.config.general.auto_switch = enabled;
+                if let Err(error) = self.config.save(&self.config_path) {
+                    self.last_error = Some(error.to_string());
+                }
+                if let Err(error) = self.persist() {
+                    self.last_error = Some(error.to_string());
+                }
+                DaemonResponse::Ack {
+                    message: format!("auto_switch={enabled}"),
+                }
+            }
+            ClientRequest::ReloadConfig => match self.reload() {
+                Ok(()) => DaemonResponse::Ack {
+                    message: "configuration reloaded".to_string(),
+                },
+                Err(error) => {
+                    self.last_error = Some(error.to_string());
+                    DaemonResponse::Error {
+                        message: error.to_string(),
+                    }
+                }
+            },
+            ClientRequest::Shutdown => DaemonResponse::Ack {
+                message: "shutdown requested".to_string(),
+            },
+            ClientRequest::ConvertToken { token, context } => {
+                let decision = self.process_token(&token, context);
+                if let Err(error) = self.persist() {
+                    self.last_error = Some(error.to_string());
+                }
+                DaemonResponse::Decision(decision)
+            }
+        }
+    }
+
+    pub fn persist(&self) -> Result<()> {
+        save_json(&self.paths.learning_path, &self.engine.learning)
+            .context("failed to persist learning store")?;
+        save_json(&self.paths.stats_path, &self.stats).context("failed to persist stats")
+    }
+
+    fn reload(&mut self) -> Result<()> {
+        self.config = AppConfig::load_or_default(&self.config_path)?;
+        self.auto_switch = self.config.general.auto_switch;
+        self.engine.config = self.config.engine_config();
+        self.engine.exceptions = self.config.exception_set();
+        Ok(())
+    }
+
+    fn resolve_buffered_token(&mut self, token: &str) -> String {
+        if token.is_empty() {
+            return String::new();
+        }
+
+        let decision = self.process_token(
+            token,
+            DecisionContext {
+                active_layout: self.active_layout,
+                field_kind: FieldKind::Normal,
+                ..DecisionContext::default()
+            },
+        );
+
+        decision.replacement.unwrap_or_else(|| token.to_string())
+    }
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=MySwitcher keyboard layout daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/myswitcherd --mode configured
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

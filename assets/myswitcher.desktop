@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=MySwitcher
+Comment=Offline keyboard layout auto-switcher for Linux
+Exec=myswitcher-gui
+Icon=myswitcher
+Categories=Utility;Settings;
+Keywords=keyboard;layout;input;switcher;
+Terminal=false
+StartupNotify=true

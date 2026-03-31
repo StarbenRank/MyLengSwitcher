@@ -1,0 +1,720 @@
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+use anyhow::{anyhow, bail, Context, Result};
+use evdev::{
+    uinput::{VirtualDevice, VirtualDeviceBuilder},
+    AttributeSet, Device, EventType, InputEvent, InputEventKind, Key,
+};
+use myswitcher_config::{BackendConfig, BackendMode};
+use myswitcher_core::{DecisionAction, DecisionContext, FieldKind, Layout};
+use myswitcher_platform::{
+    create_layout_controller, is_boundary, InjectionSuppressor, LayoutController,
+};
+use parking_lot::Mutex;
+use tracing::{error, info, warn};
+
+use crate::app::DaemonApp;
+
+pub fn spawn_backend_thread(
+    app: Arc<Mutex<DaemonApp>>,
+    preferred_mode: BackendMode,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let mut devices = discover_keyboard_devices(&app.lock().config.backend)?;
+    let mut layout_controller = create_layout_controller(preferred_mode);
+    let backend_name = format!("evdev/{}", layout_controller.backend_name());
+    let current_layout = layout_controller.current_layout().unwrap_or(Layout::EnUs);
+    let virtual_keyboard = build_virtual_keyboard(&devices)?;
+
+    {
+        let mut guard = app.lock();
+        guard.backend_name = backend_name.clone();
+        guard.active_layout = current_layout;
+        guard.last_error = None;
+    }
+
+    let (sender, receiver) = mpsc::channel();
+    for input_device in devices.drain(..) {
+        spawn_reader_thread(input_device, sender.clone(), stop.clone());
+    }
+    drop(sender);
+
+    thread::spawn(move || {
+        info!("interactive backend started: {backend_name}");
+        let mut state = RuntimeState::new(current_layout);
+        let mut virtual_keyboard = virtual_keyboard;
+        if let Err(error) = run_backend_loop(
+            app.clone(),
+            receiver,
+            stop,
+            &mut *layout_controller,
+            &mut virtual_keyboard,
+            &mut state,
+        ) {
+            error!("interactive backend failed: {error:#}");
+            let mut guard = app.lock();
+            guard.last_error = Some(error.to_string());
+        }
+    });
+
+    Ok(())
+}
+
+fn run_backend_loop(
+    app: Arc<Mutex<DaemonApp>>,
+    receiver: mpsc::Receiver<ReaderMessage>,
+    stop: Arc<AtomicBool>,
+    layout_controller: &mut dyn LayoutController,
+    virtual_keyboard: &mut VirtualDevice,
+    state: &mut RuntimeState,
+) -> Result<()> {
+    while !stop.load(Ordering::Relaxed) {
+        match receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok(ReaderMessage::Batch(events)) => {
+                forward_physical_batch(virtual_keyboard, &events)?;
+                for event in events {
+                    handle_event(
+                        app.clone(),
+                        layout_controller,
+                        virtual_keyboard,
+                        state,
+                        event,
+                    )?;
+                }
+            }
+            Ok(ReaderMessage::Error(message)) => {
+                warn!("{message}");
+                app.lock().last_error = Some(message);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("all physical keyboard reader threads exited")
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn handle_event(
+    app: Arc<Mutex<DaemonApp>>,
+    layout_controller: &mut dyn LayoutController,
+    virtual_keyboard: &mut VirtualDevice,
+    state: &mut RuntimeState,
+    event: InputEvent,
+) -> Result<()> {
+    let InputEventKind::Key(key) = event.kind() else {
+        return Ok(());
+    };
+
+    let value = event.value();
+    state.modifiers.update(key, value);
+
+    if value == 0 {
+        return Ok(());
+    }
+
+    if state.modifiers.has_blocking_modifier() {
+        state.clear_token();
+        return Ok(());
+    }
+
+    if key == Key::KEY_BACKSPACE {
+        state.pop_token_char();
+        return Ok(());
+    }
+
+    if is_editing_or_navigation_key(key) {
+        state.clear_token();
+        return Ok(());
+    }
+
+    let token_layout = if state.token.is_empty() {
+        sync_layout(layout_controller, &app)?
+    } else {
+        state.token_layout
+    };
+
+    let Some(ch) = key_to_char(
+        token_layout,
+        key,
+        state.modifiers.shift,
+        state.modifiers.caps_lock,
+    ) else {
+        state.clear_token();
+        return Ok(());
+    };
+
+    state.token_layout = token_layout;
+
+    if is_boundary(ch) {
+        if state.token.is_empty() {
+            return Ok(());
+        }
+
+        let token = state.token.clone();
+        let decision = {
+            let mut guard = app.lock();
+            guard.process_token(
+                &token,
+                DecisionContext {
+                    active_layout: state.token_layout,
+                    field_kind: FieldKind::Normal,
+                    ..DecisionContext::default()
+                },
+            )
+        };
+
+        let should_replace =
+            matches!(decision.action, DecisionAction::Replace) && boundary_supports_replace(ch);
+
+        if should_replace {
+            let replacement = decision
+                .replacement
+                .clone()
+                .ok_or_else(|| anyhow!("replace decision without replacement payload"))?;
+            let target_layout = decision.target_layout.unwrap_or(state.token_layout);
+
+            if let Err(error) = replace_last_token(ReplaceParams {
+                virtual_keyboard,
+                layout_controller,
+                original_token: &token,
+                boundary: ch,
+                replacement: &replacement,
+                target_layout,
+                caps_lock: state.modifiers.caps_lock,
+                suppressor: &state.suppressor,
+            }) {
+                let mut guard = app.lock();
+                guard.last_error = Some(error.to_string());
+                guard.active_layout = state.token_layout;
+            } else {
+                let mut guard = app.lock();
+                guard.active_layout = target_layout;
+                guard.last_error = None;
+                if let Err(error) = guard.persist() {
+                    guard.last_error = Some(error.to_string());
+                }
+            }
+        }
+
+        state.clear_token();
+        return Ok(());
+    }
+
+    state.token.push(ch);
+    Ok(())
+}
+
+/// Parameters for replace_last_token operation
+struct ReplaceParams<'a> {
+    virtual_keyboard: &'a mut VirtualDevice,
+    layout_controller: &'a mut dyn LayoutController,
+    original_token: &'a str,
+    boundary: char,
+    replacement: &'a str,
+    target_layout: Layout,
+    caps_lock: bool,
+    suppressor: &'a InjectionSuppressor,
+}
+
+fn replace_last_token(params: ReplaceParams<'_>) -> Result<()> {
+    let ReplaceParams {
+        virtual_keyboard,
+        layout_controller,
+        original_token,
+        boundary,
+        replacement,
+        target_layout,
+        caps_lock,
+        suppressor,
+    } = params;
+
+    // Mark injection start to enable suppression window
+    suppressor.mark_injection_start();
+
+    // Backspace to delete the original token + boundary character
+    for _ in 0..(original_token.chars().count() + 1) {
+        emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
+    }
+
+    layout_controller.switch_to(target_layout)?;
+    thread::sleep(Duration::from_millis(12));
+
+    // Inject replacement characters with suppression tracking
+    for ch in replacement.chars().chain(std::iter::once(boundary)) {
+        emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
+        suppressor.increment_injected();
+        thread::sleep(InjectionSuppressor::injection_delay());
+    }
+
+    Ok(())
+}
+
+fn sync_layout(
+    layout_controller: &mut dyn LayoutController,
+    app: &Arc<Mutex<DaemonApp>>,
+) -> Result<Layout> {
+    let current_layout = layout_controller
+        .current_layout()
+        .unwrap_or_else(|_| app.lock().active_layout);
+    app.lock().active_layout = current_layout;
+    Ok(current_layout)
+}
+
+fn forward_physical_batch(
+    virtual_keyboard: &mut VirtualDevice,
+    events: &[InputEvent],
+) -> Result<()> {
+    let key_events: Vec<_> = events
+        .iter()
+        .copied()
+        .filter(|event| event.event_type() == EventType::KEY)
+        .collect();
+
+    if key_events.is_empty() {
+        return Ok(());
+    }
+
+    virtual_keyboard
+        .emit(&key_events)
+        .context("failed to forward physical keyboard batch")
+}
+
+fn discover_keyboard_devices(config: &BackendConfig) -> Result<Vec<InputDevice>> {
+    if !config.enable_evdev {
+        bail!("evdev backend is disabled in configuration");
+    }
+
+    let monitored = config
+        .monitored_devices
+        .iter()
+        .map(|item| item.to_lowercase())
+        .collect::<Vec<_>>();
+
+    let mut devices = Vec::new();
+    for (path, device) in evdev::enumerate() {
+        if !is_keyboard_device(&device) {
+            continue;
+        }
+
+        let path_string = path.display().to_string();
+        let name = device.name().unwrap_or("unknown").to_string();
+        let lower_name = name.to_lowercase();
+        let lower_path = path_string.to_lowercase();
+
+        if !monitored.is_empty()
+            && !monitored
+                .iter()
+                .any(|item| lower_name.contains(item) || lower_path.contains(item))
+        {
+            continue;
+        }
+
+        devices.push(InputDevice {
+            name,
+            path: path_string,
+            device,
+        });
+    }
+
+    if devices.is_empty() {
+        bail!(
+            "no keyboard input devices were found; check /dev/input permissions or backend.monitored_devices"
+        );
+    }
+
+    Ok(devices)
+}
+
+fn is_keyboard_device(device: &Device) -> bool {
+    let Some(keys) = device.supported_keys() else {
+        return false;
+    };
+
+    keys.contains(Key::KEY_A)
+        && keys.contains(Key::KEY_Z)
+        && keys.contains(Key::KEY_SPACE)
+        && keys.contains(Key::KEY_ENTER)
+}
+
+fn build_virtual_keyboard(devices: &[InputDevice]) -> Result<VirtualDevice> {
+    let mut keys = AttributeSet::<Key>::new();
+    for input_device in devices {
+        if let Some(supported) = input_device.device.supported_keys() {
+            for key in supported.iter() {
+                keys.insert(key);
+            }
+        }
+    }
+
+    keys.insert(Key::KEY_BACKSPACE);
+    keys.insert(Key::KEY_LEFTSHIFT);
+    keys.insert(Key::KEY_RIGHTSHIFT);
+
+    VirtualDeviceBuilder::new()
+        .context("failed to open /dev/uinput")?
+        .name("MySwitcher Virtual Keyboard")
+        .with_keys(&keys)
+        .context("failed to configure virtual keyboard keys")?
+        .build()
+        .context("failed to create virtual keyboard")
+}
+
+fn spawn_reader_thread(
+    mut input_device: InputDevice,
+    sender: mpsc::Sender<ReaderMessage>,
+    stop: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        if let Err(error) = input_device.device.grab() {
+            let _ = sender.send(ReaderMessage::Error(format!(
+                "failed to grab {} ({}): {error}",
+                input_device.name, input_device.path
+            )));
+            return;
+        }
+
+        info!(
+            "grabbing keyboard device: {} ({})",
+            input_device.name, input_device.path
+        );
+
+        while !stop.load(Ordering::Relaxed) {
+            match input_device.device.fetch_events() {
+                Ok(events) => {
+                    let batch: Vec<_> = events.collect();
+                    if batch.is_empty() {
+                        continue;
+                    }
+
+                    if sender.send(ReaderMessage::Batch(batch)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = sender.send(ReaderMessage::Error(format!(
+                        "failed to read {} ({}): {error}",
+                        input_device.name, input_device.path
+                    )));
+                    break;
+                }
+            }
+        }
+
+        let _ = input_device.device.ungrab();
+    });
+}
+
+fn boundary_supports_replace(ch: char) -> bool {
+    matches!(ch, ' ' | '.' | ',' | ';' | ':' | '!' | '?' | ')' | '(')
+}
+
+fn is_editing_or_navigation_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::KEY_DELETE
+            | Key::KEY_ESC
+            | Key::KEY_UP
+            | Key::KEY_DOWN
+            | Key::KEY_LEFT
+            | Key::KEY_RIGHT
+            | Key::KEY_HOME
+            | Key::KEY_END
+            | Key::KEY_PAGEUP
+            | Key::KEY_PAGEDOWN
+    )
+}
+
+fn emit_char(
+    virtual_keyboard: &mut VirtualDevice,
+    layout: Layout,
+    ch: char,
+    caps_lock: bool,
+) -> Result<()> {
+    let keystroke = char_to_keystroke(layout, ch, caps_lock)
+        .ok_or_else(|| anyhow!("cannot emit unsupported character '{ch}'"))?;
+
+    if keystroke.shift {
+        emit_key_press(virtual_keyboard, Key::KEY_LEFTSHIFT)?;
+    }
+
+    emit_key_click(virtual_keyboard, keystroke.key)?;
+
+    if keystroke.shift {
+        emit_key_release(virtual_keyboard, Key::KEY_LEFTSHIFT)?;
+    }
+
+    Ok(())
+}
+
+fn emit_key_press(virtual_keyboard: &mut VirtualDevice, key: Key) -> Result<()> {
+    virtual_keyboard
+        .emit(&[InputEvent::new(EventType::KEY, key.code(), 1)])
+        .with_context(|| format!("failed to emit key press {}", key.code()))
+}
+
+fn emit_key_release(virtual_keyboard: &mut VirtualDevice, key: Key) -> Result<()> {
+    virtual_keyboard
+        .emit(&[InputEvent::new(EventType::KEY, key.code(), 0)])
+        .with_context(|| format!("failed to emit key release {}", key.code()))
+}
+
+fn emit_key_click(virtual_keyboard: &mut VirtualDevice, key: Key) -> Result<()> {
+    virtual_keyboard
+        .emit(&[
+            InputEvent::new(EventType::KEY, key.code(), 1),
+            InputEvent::new(EventType::KEY, key.code(), 0),
+        ])
+        .with_context(|| format!("failed to emit key click {}", key.code()))
+}
+
+fn key_to_char(layout: Layout, key: Key, shift: bool, caps_lock: bool) -> Option<char> {
+    KEYMAP
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.output(layout, shift, caps_lock))
+}
+
+fn char_to_keystroke(layout: Layout, ch: char, caps_lock: bool) -> Option<KeyStroke> {
+    KEYMAP
+        .iter()
+        .find_map(|entry| entry.keystroke(layout, ch, caps_lock))
+}
+
+struct InputDevice {
+    name: String,
+    path: String,
+    device: Device,
+}
+
+enum ReaderMessage {
+    Batch(Vec<InputEvent>),
+    Error(String),
+}
+
+#[derive(Debug)]
+struct RuntimeState {
+    token: String,
+    token_layout: Layout,
+    modifiers: ModifierState,
+    suppressor: InjectionSuppressor,
+}
+
+impl RuntimeState {
+    fn new(initial_layout: Layout) -> Self {
+        Self {
+            token: String::new(),
+            token_layout: initial_layout,
+            modifiers: ModifierState::default(),
+            suppressor: InjectionSuppressor::new(),
+        }
+    }
+
+    fn clear_token(&mut self) {
+        self.token.clear();
+    }
+
+    fn pop_token_char(&mut self) {
+        self.token.pop();
+    }
+}
+
+#[derive(Debug, Default)]
+struct ModifierState {
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    meta: bool,
+    caps_lock: bool,
+}
+
+impl ModifierState {
+    fn update(&mut self, key: Key, value: i32) {
+        let pressed = value != 0;
+
+        match key {
+            Key::KEY_LEFTSHIFT | Key::KEY_RIGHTSHIFT => self.shift = pressed,
+            Key::KEY_LEFTCTRL | Key::KEY_RIGHTCTRL => self.ctrl = pressed,
+            Key::KEY_LEFTALT | Key::KEY_RIGHTALT => self.alt = pressed,
+            Key::KEY_LEFTMETA | Key::KEY_RIGHTMETA => self.meta = pressed,
+            Key::KEY_CAPSLOCK if value == 1 => self.caps_lock = !self.caps_lock,
+            _ => {}
+        }
+    }
+
+    fn has_blocking_modifier(&self) -> bool {
+        self.ctrl || self.alt || self.meta
+    }
+}
+
+#[derive(Clone, Copy)]
+struct KeyStroke {
+    key: Key,
+    shift: bool,
+}
+
+#[derive(Clone, Copy)]
+struct KeyMapEntry {
+    key: Key,
+    en: [char; 2],
+    ru: [char; 2],
+    alpha: bool,
+}
+
+impl KeyMapEntry {
+    const fn alpha(key: Key, en: [char; 2], ru: [char; 2]) -> Self {
+        Self {
+            key,
+            en,
+            ru,
+            alpha: true,
+        }
+    }
+
+    const fn symbol(key: Key, en: [char; 2], ru: [char; 2]) -> Self {
+        Self {
+            key,
+            en,
+            ru,
+            alpha: false,
+        }
+    }
+
+    fn output(self, layout: Layout, shift: bool, caps_lock: bool) -> char {
+        let idx = if self.alpha {
+            usize::from(shift ^ caps_lock)
+        } else {
+            usize::from(shift)
+        };
+
+        match layout {
+            Layout::EnUs => self.en[idx],
+            Layout::Ru => self.ru[idx],
+        }
+    }
+
+    fn keystroke(self, layout: Layout, ch: char, caps_lock: bool) -> Option<KeyStroke> {
+        let candidates = match layout {
+            Layout::EnUs => self.en,
+            Layout::Ru => self.ru,
+        };
+
+        if ch == candidates[0] {
+            let shift = self.alpha && caps_lock;
+            return Some(KeyStroke {
+                key: self.key,
+                shift,
+            });
+        }
+
+        if ch == candidates[1] {
+            let shift = if self.alpha { !caps_lock } else { true };
+            return Some(KeyStroke {
+                key: self.key,
+                shift,
+            });
+        }
+
+        None
+    }
+}
+
+const KEYMAP: &[KeyMapEntry] = &[
+    KeyMapEntry::symbol(Key::KEY_SPACE, [' ', ' '], [' ', ' ']),
+    KeyMapEntry::symbol(Key::KEY_TAB, ['\t', '\t'], ['\t', '\t']),
+    KeyMapEntry::symbol(Key::KEY_ENTER, ['\n', '\n'], ['\n', '\n']),
+    KeyMapEntry::symbol(Key::KEY_1, ['1', '!'], ['1', '!']),
+    KeyMapEntry::symbol(Key::KEY_2, ['2', '@'], ['2', '"']),
+    KeyMapEntry::symbol(Key::KEY_3, ['3', '#'], ['3', '№']),
+    KeyMapEntry::symbol(Key::KEY_4, ['4', '$'], ['4', ';']),
+    KeyMapEntry::symbol(Key::KEY_5, ['5', '%'], ['5', '%']),
+    KeyMapEntry::symbol(Key::KEY_6, ['6', '^'], ['6', ':']),
+    KeyMapEntry::symbol(Key::KEY_7, ['7', '&'], ['7', '?']),
+    KeyMapEntry::symbol(Key::KEY_8, ['8', '*'], ['8', '*']),
+    KeyMapEntry::symbol(Key::KEY_9, ['9', '('], ['9', '(']),
+    KeyMapEntry::symbol(Key::KEY_0, ['0', ')'], ['0', ')']),
+    KeyMapEntry::symbol(Key::KEY_MINUS, ['-', '_'], ['-', '_']),
+    KeyMapEntry::symbol(Key::KEY_EQUAL, ['=', '+'], ['=', '+']),
+    KeyMapEntry::symbol(Key::KEY_GRAVE, ['`', '~'], ['ё', 'Ё']),
+    KeyMapEntry::alpha(Key::KEY_Q, ['q', 'Q'], ['й', 'Й']),
+    KeyMapEntry::alpha(Key::KEY_W, ['w', 'W'], ['ц', 'Ц']),
+    KeyMapEntry::alpha(Key::KEY_E, ['e', 'E'], ['у', 'У']),
+    KeyMapEntry::alpha(Key::KEY_R, ['r', 'R'], ['к', 'К']),
+    KeyMapEntry::alpha(Key::KEY_T, ['t', 'T'], ['е', 'Е']),
+    KeyMapEntry::alpha(Key::KEY_Y, ['y', 'Y'], ['н', 'Н']),
+    KeyMapEntry::alpha(Key::KEY_U, ['u', 'U'], ['г', 'Г']),
+    KeyMapEntry::alpha(Key::KEY_I, ['i', 'I'], ['ш', 'Ш']),
+    KeyMapEntry::alpha(Key::KEY_O, ['o', 'O'], ['щ', 'Щ']),
+    KeyMapEntry::alpha(Key::KEY_P, ['p', 'P'], ['з', 'З']),
+    KeyMapEntry::symbol(Key::KEY_LEFTBRACE, ['[', '{'], ['х', 'Х']),
+    KeyMapEntry::symbol(Key::KEY_RIGHTBRACE, [']', '}'], ['ъ', 'Ъ']),
+    KeyMapEntry::alpha(Key::KEY_A, ['a', 'A'], ['ф', 'Ф']),
+    KeyMapEntry::alpha(Key::KEY_S, ['s', 'S'], ['ы', 'Ы']),
+    KeyMapEntry::alpha(Key::KEY_D, ['d', 'D'], ['в', 'В']),
+    KeyMapEntry::alpha(Key::KEY_F, ['f', 'F'], ['а', 'А']),
+    KeyMapEntry::alpha(Key::KEY_G, ['g', 'G'], ['п', 'П']),
+    KeyMapEntry::alpha(Key::KEY_H, ['h', 'H'], ['р', 'Р']),
+    KeyMapEntry::alpha(Key::KEY_J, ['j', 'J'], ['о', 'О']),
+    KeyMapEntry::alpha(Key::KEY_K, ['k', 'K'], ['л', 'Л']),
+    KeyMapEntry::alpha(Key::KEY_L, ['l', 'L'], ['д', 'Д']),
+    KeyMapEntry::symbol(Key::KEY_SEMICOLON, [';', ':'], ['ж', 'Ж']),
+    KeyMapEntry::symbol(Key::KEY_APOSTROPHE, ['\'', '"'], ['э', 'Э']),
+    KeyMapEntry::symbol(Key::KEY_BACKSLASH, ['\\', '|'], ['\\', '/']),
+    KeyMapEntry::alpha(Key::KEY_Z, ['z', 'Z'], ['я', 'Я']),
+    KeyMapEntry::alpha(Key::KEY_X, ['x', 'X'], ['ч', 'Ч']),
+    KeyMapEntry::alpha(Key::KEY_C, ['c', 'C'], ['с', 'С']),
+    KeyMapEntry::alpha(Key::KEY_V, ['v', 'V'], ['м', 'М']),
+    KeyMapEntry::alpha(Key::KEY_B, ['b', 'B'], ['и', 'И']),
+    KeyMapEntry::alpha(Key::KEY_N, ['n', 'N'], ['т', 'Т']),
+    KeyMapEntry::alpha(Key::KEY_M, ['m', 'M'], ['ь', 'Ь']),
+    KeyMapEntry::symbol(Key::KEY_COMMA, [',', '<'], ['б', 'Б']),
+    KeyMapEntry::symbol(Key::KEY_DOT, ['.', '>'], ['ю', 'Ю']),
+    KeyMapEntry::symbol(Key::KEY_SLASH, ['/', '?'], ['.', ',']),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::{char_to_keystroke, key_to_char};
+    use evdev::Key;
+    use myswitcher_core::Layout;
+
+    #[test]
+    fn maps_key_to_char_for_english() {
+        assert_eq!(
+            key_to_char(Layout::EnUs, Key::KEY_R, false, false),
+            Some('r')
+        );
+        assert_eq!(
+            key_to_char(Layout::EnUs, Key::KEY_R, true, false),
+            Some('R')
+        );
+    }
+
+    #[test]
+    fn maps_key_to_char_for_russian() {
+        assert_eq!(key_to_char(Layout::Ru, Key::KEY_R, false, false), Some('к'));
+        assert_eq!(key_to_char(Layout::Ru, Key::KEY_R, true, false), Some('К'));
+    }
+
+    #[test]
+    fn resolves_keystroke_for_russian_letter() {
+        let keystroke = char_to_keystroke(Layout::Ru, 'к', false).expect("russian char");
+        assert_eq!(keystroke.key, Key::KEY_R);
+        assert!(!keystroke.shift);
+    }
+
+    #[test]
+    fn resolves_keystroke_for_russian_punctuation() {
+        let keystroke = char_to_keystroke(Layout::Ru, ',', false).expect("comma");
+        assert_eq!(keystroke.key, Key::KEY_SLASH);
+        assert!(keystroke.shift);
+    }
+}

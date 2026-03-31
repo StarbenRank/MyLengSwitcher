@@ -1,0 +1,11 @@
+/target
+/.idea
+/.vscode
+*.swp
+*.tmp
+*.log
+/.direnv
+/dist
+/tmp
+.DS_Store
+

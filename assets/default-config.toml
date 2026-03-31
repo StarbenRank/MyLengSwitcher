@@ -1,0 +1,38 @@
+[general]
+auto_switch = true
+min_auto_len = 3
+correction_threshold = 1.4
+confidence_margin = 1.0
+enable_typo_fix = true
+enable_case_fix = true
+enable_yofication = true
+allow_manual_in_terminal = true
+
+[hotkeys]
+toggle_auto = "Ctrl+Shift+Space"
+convert_last_word = "Pause"
+convert_selection = "Ctrl+Pause"
+switch_layout = "Alt+Shift"
+
+[backend]
+mode = "evdev"
+enable_evdev = true
+enable_x11 = true
+enable_wayland = true
+monitored_devices = []
+excluded_window_classes = ["steam_app", "gamescope", "virt-manager"]
+
+[exceptions]
+words = ["git", "cargo", "sudo"]
+apps = ["steam_app", "gamescope"]
+abbreviations = ["api", "ui", "ux", "ssh", "gpu"]
+
+[debug]
+level = "info"
+log_to_file = false
+
+[sounds]
+enabled = false
+
+[gui]
+language = "english"

@@ -4,6 +4,8 @@
 //! in scenarios that simulate real injection loops.
 
 use myswitcher_platform::{safe_inject_text, InjectionSuppressor};
+use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 /// Test that simulates a realistic injection scenario where multiple
@@ -175,4 +177,39 @@ fn test_custom_suppression_windows() {
     assert!(long_sup.is_suppressed());
     std::thread::sleep(Duration::from_millis(50));
     assert!(long_sup.is_suppressed());
+}
+
+/// Test that concurrent injection attempts are properly serialized
+/// and only one succeeds when within the suppression window.
+/// This verifies the atomic check-and-mark behavior prevents TOCTOU races.
+#[test]
+fn test_concurrent_injection_only_one_succeeds() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let suppressor = Arc::new(InjectionSuppressor::new());
+    let success_count = Arc::new(AtomicUsize::new(0));
+    let mut handles = vec![];
+
+    // Spawn 10 threads that all try to inject simultaneously
+    for _ in 0..10 {
+        let sup = Arc::clone(&suppressor);
+        let count = Arc::clone(&success_count);
+        handles.push(thread::spawn(move || {
+            if safe_inject_text(&sup, "test", || Ok(())).unwrap() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+    }
+
+    // Wait for all threads to complete
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    // Only one injection should have succeeded due to atomic check-and-mark
+    assert_eq!(
+        success_count.load(Ordering::SeqCst),
+        1,
+        "only one concurrent injection should succeed"
+    );
 }

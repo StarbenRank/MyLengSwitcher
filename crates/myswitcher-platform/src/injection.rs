@@ -108,6 +108,10 @@ impl Default for InjectionSuppressor {
 
 /// Safe text injection function that checks suppression before injecting.
 ///
+/// This function performs an atomic check-and-mark operation to prevent
+/// TOCTOU (time-of-check-time-of-use) race conditions. The suppression
+/// check and injection start mark are performed under a single lock.
+///
 /// # Arguments
 /// * `suppressor` - The injection suppressor to check
 /// * `_text` - The text to inject (for logging/context purposes)
@@ -125,11 +129,20 @@ pub fn safe_inject_text<F>(
 where
     F: FnOnce() -> Result<(), anyhow::Error>,
 {
-    if suppressor.is_suppressed() {
-        return Ok(false);
+    let mut inner = suppressor.inner.lock();
+
+    // Atomic check: is injection currently suppressed?
+    if let Some(start) = inner.injection_start {
+        if start.elapsed() < inner.suppression_window {
+            return Ok(false);
+        }
     }
 
-    suppressor.mark_injection_start();
+    // Atomic mark: start new injection session
+    inner.injection_start = Some(Instant::now());
+    inner.injected_count = 0;
+    drop(inner); // Release lock before injection to avoid blocking other threads
+
     inject_fn()?;
 
     Ok(true)

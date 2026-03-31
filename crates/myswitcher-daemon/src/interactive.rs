@@ -78,7 +78,11 @@ fn run_backend_loop(
     while !stop.load(Ordering::Relaxed) {
         match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(ReaderMessage::Batch(events)) => {
-                forward_physical_batch(virtual_keyboard, &events)?;
+                // Проверка suppression перед форвардом событий
+                if !state.suppressor.is_suppressed() {
+                    forward_physical_batch(virtual_keyboard, &events)?;
+                }
+
                 for event in events {
                     handle_event(
                         app.clone(),
@@ -237,23 +241,31 @@ fn replace_last_token(params: ReplaceParams<'_>) -> Result<()> {
         suppressor,
     } = params;
 
-    // Mark injection start to enable suppression window
-    suppressor.mark_injection_start();
+    let backspace_count = original_token.chars().count() + 1;
 
-    // Backspace to delete the original token + boundary character
-    for _ in 0..(original_token.chars().count() + 1) {
-        emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
-    }
+    // Используем safe_inject_text для атомарной проверки и mark
+    myswitcher_platform::injection::safe_inject_text(
+        suppressor,
+        &format!("{}{}", replacement, boundary),
+        || {
+            // Backspace оригинального токена
+            for _ in 0..backspace_count {
+                emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
+            }
 
-    layout_controller.switch_to(target_layout)?;
-    thread::sleep(Duration::from_millis(12));
+            layout_controller.switch_to(target_layout)?;
+            thread::sleep(Duration::from_millis(12));
 
-    // Inject replacement characters with suppression tracking
-    for ch in replacement.chars().chain(std::iter::once(boundary)) {
-        emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
-        suppressor.increment_injected();
-        thread::sleep(InjectionSuppressor::injection_delay());
-    }
+            // Инъекция replacement + boundary
+            for ch in replacement.chars().chain(std::iter::once(boundary)) {
+                emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
+                suppressor.increment_injected();
+                thread::sleep(InjectionSuppressor::injection_delay());
+            }
+
+            Ok(())
+        },
+    )?;
 
     Ok(())
 }
@@ -439,6 +451,8 @@ fn emit_char(
     ch: char,
     caps_lock: bool,
 ) -> Result<()> {
+    // Для не-буквенных символов Caps Lock не влияет на вывод
+    // char_to_keystroke internally handles this via KeyMapEntry::alpha flag
     let keystroke = char_to_keystroke(layout, ch, caps_lock)
         .ok_or_else(|| anyhow!("cannot emit unsupported character '{ch}'"))?;
 

@@ -7,7 +7,14 @@ rust-version.workspace = true
 
 [dev-dependencies]
 myswitcher-platform = { path = "../crates/myswitcher-platform" }
+myswitcher-config = { path = "../crates/myswitcher-config" }
+myswitcher-core = { path = "../crates/myswitcher-core" }
+myswitcher-daemon = { path = "../crates/myswitcher-daemon" }
 
 [[test]]
 name = "injection_suppression_test"
 path = "integration/injection_suppression_test.rs"
+
+[[test]]
+name = "selected_text_test"
+path = "integration/selected_text_test.rs"

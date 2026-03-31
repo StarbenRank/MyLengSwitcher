@@ -2521,6 +2521,9 @@ dependencies = [
 name = "myswitcher-tests"
 version = "0.1.0"
 dependencies = [
+ "myswitcher-config",
+ "myswitcher-core",
+ "myswitcher-daemon",
  "myswitcher-platform",
 ]
 

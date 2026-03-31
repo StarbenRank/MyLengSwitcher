@@ -20,6 +20,7 @@ pub enum ClientRequest {
         token: String,
         context: DecisionContext,
     },
+    ConvertSelection,
     SetAutoSwitch {
         enabled: bool,
     },
@@ -33,6 +34,7 @@ pub enum DaemonResponse {
     Status(DaemonStatus),
     Stats(StatsSnapshot),
     Decision(Decision),
+    SelectedTextConversion { text: String },
     Error { message: String },
 }
 
@@ -52,6 +54,7 @@ pub struct StatsSnapshot {
     pub skipped_technical: u64,
     pub bypassed_contexts: u64,
     pub backend_failures: u64,
+    pub selected_text_conversions: u64,
 }
 
 pub async fn request(path: &Path, message: &ClientRequest) -> Result<DaemonResponse> {

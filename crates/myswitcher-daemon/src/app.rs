@@ -6,6 +6,7 @@ use myswitcher_core::{Decision, DecisionContext, DecisionEngine, FieldKind, Layo
 use myswitcher_ipc::{ClientRequest, DaemonResponse, DaemonStatus};
 use myswitcher_platform::is_boundary;
 
+use crate::selected_text::convert_selected_text_auto;
 use crate::stats::DaemonStats;
 
 #[derive(Debug)]
@@ -136,7 +137,23 @@ impl DaemonApp {
                 }
                 DaemonResponse::Decision(decision)
             }
+            ClientRequest::ConvertSelection => match convert_selected_text_auto(self) {
+                Ok(text) => DaemonResponse::SelectedTextConversion { text },
+                Err(e) => {
+                    self.last_error = Some(format!("clipboard error: {}", e));
+                    DaemonResponse::Error {
+                        message: format!("failed to convert selection: {}", e),
+                    }
+                }
+            },
         }
+    }
+
+    /// Handle selected text conversion directly (not via IPC).
+    ///
+    /// This is a convenience method for keyboard hotkey handlers.
+    pub fn handle_convert_selection(&mut self) -> Result<String, String> {
+        convert_selected_text_auto(self).map_err(|e| e.to_string())
     }
 
     pub fn persist(&self) -> Result<()> {

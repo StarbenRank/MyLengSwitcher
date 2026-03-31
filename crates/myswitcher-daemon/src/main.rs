@@ -1,25 +1,18 @@
-mod app;
-mod interactive;
-mod stats;
-
 use std::{
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
 };
 
 use anyhow::{Context, Result};
-use app::DaemonApp;
 use clap::{Parser, ValueEnum};
-use interactive::spawn_backend_thread;
 use myswitcher_config::{load_json_or_default, AppConfig, AppPaths, BackendMode};
+use myswitcher_daemon::{app::DaemonApp, interactive::spawn_backend_thread, stats::DaemonStats};
 use myswitcher_ipc::{read_message, write_message, ClientRequest, DaemonResponse};
 use myswitcher_platform::StdinDemoBackend;
 use parking_lot::Mutex;
 use tokio::{net::UnixListener, signal};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
-
-use crate::stats::DaemonStats;
 
 #[derive(Debug, Parser)]
 #[command(name = "myswitcherd")]

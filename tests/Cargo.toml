@@ -11,6 +11,8 @@ myswitcher-platform = { path = "../crates/myswitcher-platform" }
 myswitcher-config = { path = "../crates/myswitcher-config" }
 myswitcher-core = { path = "../crates/myswitcher-core" }
 myswitcher-daemon = { path = "../crates/myswitcher-daemon" }
+serde.workspace = true
+serde_json.workspace = true
 tempfile = "3.10"
 
 [[test]]
@@ -28,3 +30,7 @@ path = "integration/crash_recovery_test.rs"
 [[test]]
 name = "health_check_test"
 path = "integration/health_check_test.rs"
+
+[[test]]
+name = "evdev_backend_test"
+path = "integration/evdev_backend_test.rs"

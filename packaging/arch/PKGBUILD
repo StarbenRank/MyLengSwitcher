@@ -30,4 +30,8 @@ package() {
   install -Dm644 "assets/myswitcher.desktop" "${pkgdir}/usr/share/applications/myswitcher.desktop"
   install -Dm644 "assets/icon.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/myswitcher.svg"
   install -Dm644 "systemd/myswitcherd.service" "${pkgdir}/usr/lib/systemd/user/myswitcherd.service"
+
+  # Install udev rules
+  install -Dm644 "systemd/myswitcher-udev.rules" "${pkgdir}/usr/lib/udev/rules.d/99-myswitcher.rules"
+  install -Dm755 "systemd/install-udev.sh" "${pkgdir}/usr/share/myswitcher/install-udev.sh"
 }

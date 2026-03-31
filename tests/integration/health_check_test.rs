@@ -189,20 +189,23 @@ fn test_zero_max_failures_uses_default() {
     // max_failures=0 is not allowed, should use default value of 3
     let health = BackendHealth::new(0, 1000);
     let stats = health.get_stats();
-    
+
     // Should use default max_failures=3
     assert_eq!(stats.max_failures, 3);
-    
+
     // Should be healthy initially
     assert!(health.is_healthy());
-    
+
     // Should become unhealthy after 3 failures (not immediately)
     health.mark_failure();
     health.mark_failure();
     assert!(health.is_healthy());
-    
+
     health.mark_failure();
-    assert!(!health.is_healthy(), "should be unhealthy after 3 failures with default max_failures");
+    assert!(
+        !health.is_healthy(),
+        "should be unhealthy after 3 failures with default max_failures"
+    );
 }
 
 /// Test that zero timeout_ms uses default value of 1000ms.
@@ -211,7 +214,7 @@ fn test_zero_timeout_uses_default() {
     // timeout_ms=0 is not allowed, should use default value of 1000ms
     let health = BackendHealth::new(3, 0);
     let stats = health.get_stats();
-    
+
     // Should use default timeout=1000ms
     assert_eq!(stats.timeout, Duration::from_millis(1000));
 }

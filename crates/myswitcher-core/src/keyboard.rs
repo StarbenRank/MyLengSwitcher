@@ -36,7 +36,7 @@ const EN_TO_RU: &[(char, char)] = &[
     ('.', 'ю'),
 ];
 
-fn map_char(ch: char, target: Layout) -> char {
+pub fn map_char(ch: char, target: Layout) -> char {
     let lower = ch.to_lowercase().next().unwrap_or(ch);
     let mapped = match target {
         Layout::Ru => EN_TO_RU
@@ -96,8 +96,17 @@ pub fn alphabetic_len(token: &str) -> usize {
 }
 
 pub fn script_match_bonus(token: &str, layout: Layout) -> f32 {
+    // P2 FIX: Смешанная раскладка больше не блокируется полностью
+    // Вместо -1.4 используем дифференцированный штраф:
+    // - Короткие токены (≤4 символов): -0.3 (мягкий штраф)
+    // - Длинные токены (>4 символов): -0.7 (умеренный штраф)
     if has_mixed_script(token) {
-        return -1.4;
+        let alpha_len = alphabetic_len(token);
+        if alpha_len <= 4 {
+            return -0.3; // Мягкий штраф для коротких смешанных токенов
+        } else {
+            return -0.7; // Умеренный штраф для длинных смешанных токенов
+        }
     }
 
     if has_latin(token) && !has_cyrillic(token) {

@@ -11,6 +11,28 @@ pub struct ScoreBreakdown {
     pub penalties: f32,
 }
 
+/// Check if token becomes mostly Cyrillic when mapped to Russian layout.
+/// This helps detect long phrases typed in wrong layout.
+fn mapped_cyrillic_ratio(token: &str, layout: Layout) -> f32 {
+    if layout == Layout::Ru {
+        let total_alpha = keyboard::alphabetic_len(token);
+        if total_alpha == 0 {
+            return 0.0;
+        }
+        
+        let cyrillic_count = token
+            .chars()
+            .filter(|ch| ch.is_ascii_alphabetic())
+            .map(|ch| keyboard::map_char(ch, Layout::Ru))
+            .filter(|ch| matches!(ch, 'А'..='Я' | 'а'..='я' | 'Ё' | 'ё'))
+            .count();
+        
+        cyrillic_count as f32 / total_alpha as f32
+    } else {
+        0.0
+    }
+}
+
 pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> ScoreBreakdown {
     let alpha_len = keyboard::alphabetic_len(token);
     let lexicon_score = lexicon::word_weight(layout, token);
@@ -18,6 +40,22 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
     let script_score = keyboard::script_match_bonus(token, layout);
     let learning_score = learning.boost_for(token, layout);
     let length_score = (alpha_len.min(12) as f32) * 0.12;
+    
+    // P2 FIX: Bonus for long tokens that become mostly Cyrillic when mapped to Russian
+    // This helps detect phrases typed in wrong layout (e.g., "zcvjnhfybvt" → "ясмотрюаниме")
+    let mapped_cyrillic_bonus = if alpha_len >= 6 && layout == Layout::Ru {
+        let ratio = mapped_cyrillic_ratio(token, layout);
+        if ratio >= 0.7 {
+            // 70%+ becomes Cyrillic → strong bonus based on length
+            // Longer tokens get more bonus: up to +3.0 for 12+ char tokens
+            (ratio * 2.0) * (alpha_len as f32 / 6.0).min(2.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    
     let penalty = context::technical_penalty(token)
         + if alpha_len < 2 { -0.9 } else { 0.0 }
         + if token
@@ -30,7 +68,8 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
         };
 
     let total =
-        lexicon_score * 1.3 + ngram_score + script_score + learning_score + length_score + penalty;
+        lexicon_score * 1.3 + ngram_score + script_score + learning_score + length_score + penalty
+        + mapped_cyrillic_bonus;
 
     ScoreBreakdown {
         total,

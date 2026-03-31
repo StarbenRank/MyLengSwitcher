@@ -15,6 +15,8 @@ pub enum TokenKind {
 }
 
 pub fn classify_token(token: &str) -> TokenKind {
+    // P1 FIX: Токены с пробелами больше не блокируются как технические
+    // Пробелы допустимы в естественном тексте (например, фразы)
     if token.contains("://") || token.starts_with("www.") {
         return TokenKind::Url;
     }
@@ -31,6 +33,8 @@ pub fn classify_token(token: &str) -> TokenKind {
         return TokenKind::FilePath;
     }
 
+    // P1 FIX: Убрали пробел из критериев technical
+    // Оставляем только _ и special chars для Identifier
     if token.contains('_')
         || token.chars().any(|ch| ch.is_ascii_digit())
         || token

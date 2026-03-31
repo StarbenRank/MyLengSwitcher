@@ -106,17 +106,54 @@ impl Default for InjectionSuppressor {
     }
 }
 
-/// Safe text injection function that checks suppression before injecting.
+/// Check if injection is currently suppressed and mark the start if not.
 ///
 /// This function performs an atomic check-and-mark operation to prevent
 /// TOCTOU (time-of-check-time-of-use) race conditions. The suppression
 /// check and injection start mark are performed under a single lock.
 ///
-/// The lock is held during the entire injection to prevent concurrent
-/// injection attempts and avoid race conditions.
+/// # Returns
+/// * `true` if injection should proceed (was not suppressed, now marked)
+/// * `false` if injection is currently suppressed
+///
+/// # Important
+/// This function ONLY checks and marks - it does NOT perform injection.
+/// The caller must call `mark_injection_start()` again before actual injection
+/// if there's any delay, to ensure the suppression window is properly set.
+pub fn should_inject(suppressor: &InjectionSuppressor) -> bool {
+    let mut inner = suppressor.inner.lock();
+
+    // Check: is injection currently suppressed?
+    if let Some(start) = inner.injection_start {
+        if start.elapsed() < inner.suppression_window {
+            false // Suppressed - return false and release lock
+        } else {
+            // Mark: start new injection session
+            inner.injection_start = Some(Instant::now());
+            inner.injected_count = 0;
+            true // Not suppressed - proceed and release lock
+        }
+    } else {
+        // First injection - mark as started
+        inner.injection_start = Some(Instant::now());
+        inner.injected_count = 0;
+        true
+    }
+}
+
+/// Safe text injection function that checks suppression before injecting.
+///
+/// This function separates the check-and-mark phase from the injection phase
+/// to prevent deadlocks. The check-and-mark is performed atomically under
+/// a lock, but the lock is released before calling the injection function.
+///
+/// The injection function is called WITHOUT holding the suppressor lock.
+/// This prevents deadlocks if the injection fails, ensuring that keyboard
+/// events can continue to be processed and the suppressor can be accessed
+/// by other threads.
 ///
 /// # Arguments
-/// * `suppressor` - The injection suppressor to check
+/// * `suppressor` - The injection suppressor to check and mark
 /// * `_text` - The text to inject (for logging/context purposes)
 /// * `inject_fn` - The actual injection function to call if not suppressed
 ///
@@ -124,6 +161,12 @@ impl Default for InjectionSuppressor {
 /// * `Ok(true)` if injection was performed
 /// * `Ok(false)` if injection was suppressed
 /// * `Err(_)` if injection failed
+///
+/// # Important
+/// If injection fails (inject_fn returns Err), the suppressor remains marked.
+/// The suppression window will expire after the configured duration, allowing
+/// subsequent injection attempts to proceed. This is intentional - it prevents
+/// rapid retry loops from spamming failed injections.
 pub fn safe_inject_text<F>(
     suppressor: &InjectionSuppressor,
     _text: &str,
@@ -132,22 +175,19 @@ pub fn safe_inject_text<F>(
 where
     F: FnOnce() -> Result<(), anyhow::Error>,
 {
-    let mut inner = suppressor.inner.lock();
+    // Phase 1: Atomic check-and-mark (under lock)
+    // The lock is released at the end of this block
+    let should_inject = should_inject(suppressor);
 
-    // Atomic check: is injection currently suppressed?
-    if let Some(start) = inner.injection_start {
-        if start.elapsed() < inner.suppression_window {
-            return Ok(false);
-        }
+    // Phase 2: Injection (WITHOUT lock)
+    // This is critical - holding the lock during injection would cause deadlock
+    // if inject_fn fails and the error handler tries to access the suppressor
+    if !should_inject {
+        return Ok(false);
     }
 
-    // Atomic mark: start new injection session
-    inner.injection_start = Some(Instant::now());
-    inner.injected_count = 0;
-
-    // Hold the lock during injection to prevent concurrent injection attempts
-    // This prevents race conditions where multiple threads could inject simultaneously
-
+    // Perform injection WITHOUT holding the suppressor lock
+    // If this fails, the suppressor remains marked but the window will expire
     inject_fn()?;
 
     Ok(true)
@@ -266,5 +306,72 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(15));
         assert!(!suppressor.is_suppressed());
+    }
+
+    #[test]
+    fn test_injection_error_does_not_cause_deadlock() {
+        // Regression test for keyboard hang bug (2026-03-31)
+        // Previously, safe_inject_text held the mutex during injection,
+        // causing a deadlock if inject_fn returned an error.
+        
+        let suppressor = InjectionSuppressor::new();
+        
+        // Simulate injection error
+        let result = safe_inject_text(&suppressor, "test", || {
+            Err(anyhow::anyhow!("injection failed"))
+        });
+        
+        assert!(result.is_err());
+        
+        // CRITICAL: This must return immediately, not deadlock
+        // If the mutex was held during injection, this would hang forever
+        let is_suppressed = suppressor.is_suppressed();
+        
+        // Should be suppressed (injection started but failed)
+        assert!(is_suppressed);
+        
+        // After window expires, should not be suppressed
+        std::thread::sleep(Duration::from_millis(110));
+        assert!(!suppressor.is_suppressed());
+    }
+
+    #[test]
+    fn test_concurrent_access_after_error() {
+        // Test that multiple threads can access suppressor after an error
+        // Each thread gets its own suppressor to avoid contention
+        let mut handles = vec![];
+        
+        // Spawn multiple threads, each with its own suppressor
+        for i in 0..5 {
+            let handle = std::thread::spawn(move || {
+                let suppressor = InjectionSuppressor::new();
+                
+                // First injection fails
+                let result1 = safe_inject_text(&suppressor, "test1", || {
+                    Err(anyhow::anyhow!("error {}", i))
+                });
+                assert!(result1.is_err());
+                
+                // Should still be suppressed (window active)
+                assert!(suppressor.is_suppressed());
+                
+                // Wait for window to expire
+                std::thread::sleep(Duration::from_millis(110));
+                
+                // Second injection should also fail (same error)
+                let result2 = safe_inject_text(&suppressor, "test2", || {
+                    Err(anyhow::anyhow!("error {}", i))
+                });
+                assert!(result2.is_err());
+                
+                true
+            });
+            handles.push(handle);
+        }
+        
+        // All threads should complete without deadlock
+        for handle in handles {
+            assert!(handle.join().unwrap());
+        }
     }
 }

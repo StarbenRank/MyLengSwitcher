@@ -177,6 +177,11 @@ impl DaemonApp {
     /// # Returns
     /// * `Ok(ConversionResult)` - The conversion result with replacement and target layout
     /// * `Err(String)` - Error message if conversion failed
+    ///
+    /// # Important
+    /// This method does NOT persist the learning store. The caller is responsible
+    /// for calling `persist()` after releasing any locks to avoid holding the
+    /// mutex during disk I/O operations.
     pub fn handle_convert_last_word(
         &mut self,
         token: &str,
@@ -213,10 +218,10 @@ impl DaemonApp {
                     target_layout,
                 );
 
-                // Persist changes
-                if let Err(e) = self.persist() {
-                    self.last_error = Some(format!("failed to persist: {}", e));
-                }
+                // NOTE: persist() is NOT called here to avoid holding the mutex
+                // during disk I/O. The caller should call persist() after
+                // releasing the guard to prevent blocking other threads.
+                // See: crates/myswitcher-daemon/src/interactive.rs for usage
 
                 return Ok(ConversionResult {
                     original: token.to_string(),

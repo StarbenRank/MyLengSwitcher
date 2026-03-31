@@ -35,7 +35,7 @@ pub fn spawn_backend_thread(
     let virtual_keyboard = build_virtual_keyboard(&devices)?;
 
     // Create health tracker with default settings
-    let health = BackendHealth::default();
+    let health = BackendHealth::new(3, 5000); // 3 failures, 5 second timeout (not 1s to avoid false positives when user is not typing)
 
     {
         let mut guard = app.lock();
@@ -153,13 +153,14 @@ fn handle_event(
             info!("DoubleShift detected, triggering last word conversion");
             let token = state.token.clone();
             let token_layout = state.token_layout;
-            
+
             if !token.is_empty() {
                 let mut guard = app.lock();
                 match guard.handle_convert_last_word(&token, token_layout) {
                     Ok(result) => {
                         if result.replacement != token {
                             info!("DoubleShift converted: '{}' -> '{}'", token, result.replacement);
+                            // Release the guard before injecting to avoid holding mutex during I/O
                             drop(guard);
                             if let Err(e) = replace_last_token(ReplaceParams {
                                 virtual_keyboard,
@@ -174,8 +175,16 @@ fn handle_event(
                                 warn!("Failed to inject DoubleShift replacement: {}", e);
                                 let mut guard = app.lock();
                                 guard.last_error = Some(format!("DoubleShift injection failed: {}", e));
+                            } else {
+                                // Persist learning after successful injection (without holding mutex)
+                                let mut guard = app.lock();
+                                if let Err(e) = guard.persist() {
+                                    guard.last_error = Some(format!("failed to persist: {}", e));
+                                }
                             }
                         }
+                        // P5 FIX: Не возвращаем Ok() сразу, позволяем событию форвардиться
+                        // Конвертация выполнена асинхронно, но событие должно пройти дальше
                     }
                     Err(e) => {
                         warn!("DoubleShift conversion failed: {}", e);
@@ -184,7 +193,7 @@ fn handle_event(
                     }
                 }
             }
-            return Ok(());
+            // P5 FIX: Убрали return Ok() - теперь событие форвардится после DoubleShift
         }
     }
 
@@ -200,9 +209,15 @@ fn handle_event(
     // Проверка hotkey для конвертации выделенного текста (Ctrl+Pause)
     if key == Key::KEY_PAUSE && state.modifiers.ctrl {
         info!("Ctrl+Pause pressed, triggering selected text conversion");
-        let mut guard = app.lock();
-        if let Err(e) = guard.handle_convert_selection() {
+        // Clone any needed data from guard before releasing
+        let result = {
+            let mut guard = app.lock();
+            guard.handle_convert_selection()
+        };
+        // Mutex is now released before clipboard operation completes
+        if let Err(e) = result {
             warn!("Failed to convert selected text: {}", e);
+            let mut guard = app.lock();
             guard.last_error = Some(format!("Selected text conversion failed: {}", e));
         }
         return Ok(());
@@ -213,18 +228,18 @@ fn handle_event(
         info!("Pause pressed, triggering last word conversion");
         let token = state.token.clone();
         let token_layout = state.token_layout;
-        
+
         if token.is_empty() {
             info!("Pause pressed but no token to convert");
             return Ok(());
         }
-        
+
         let mut guard = app.lock();
         match guard.handle_convert_last_word(&token, token_layout) {
             Ok(result) => {
                 if result.replacement != token {
                     info!("Last word converted: '{}' -> '{}'", token, result.replacement);
-                    // Release the guard before injecting
+                    // Release the guard before injecting to avoid holding mutex during I/O
                     drop(guard);
                     // Inject the replacement: backspace the token + boundary, then type replacement
                     if let Err(e) = replace_last_token(ReplaceParams {
@@ -240,6 +255,12 @@ fn handle_event(
                         warn!("Failed to inject replacement: {}", e);
                         let mut guard = app.lock();
                         guard.last_error = Some(format!("Injection failed: {}", e));
+                    } else {
+                        // Persist learning after successful injection (without holding mutex)
+                        let mut guard = app.lock();
+                        if let Err(e) = guard.persist() {
+                            guard.last_error = Some(format!("failed to persist: {}", e));
+                        }
                     }
                 } else {
                     info!("No conversion needed for token: '{}'", token);
@@ -281,6 +302,67 @@ fn handle_event(
     };
 
     state.token_layout = token_layout;
+
+    // P3 FIX: Real-time конвертация при auto_switch - проверяем токен после каждого символа
+    // Это позволяет конвертировать токены не только после пробела, но и в реальном времени
+    let auto_switch_enabled = {
+        let guard = app.lock();
+        guard.auto_switch
+    };
+
+    // Проверяем токен с новым символом для real-time конвертации
+    if auto_switch_enabled && !state.token.is_empty() {
+        let token_with_new_char = format!("{}{}", state.token, ch);
+        let decision = {
+            let mut guard = app.lock();
+            guard.process_token(
+                &token_with_new_char,
+                DecisionContext {
+                    active_layout: state.token_layout,
+                    field_kind: FieldKind::Normal,
+                    ..DecisionContext::default()
+                },
+            )
+        };
+
+        // Если токен нужно конвертировать, делаем это немедленно
+        if matches!(decision.action, DecisionAction::Replace) {
+            let replacement = decision
+                .replacement
+                .clone()
+                .ok_or_else(|| anyhow!("replace decision without replacement payload"))?;
+            let target_layout = decision.target_layout.unwrap_or(state.token_layout);
+
+            // Backspace текущего токена и инъекция replacement
+            let backspace_count = state.token.chars().count();
+            for _ in 0..backspace_count {
+                emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
+            }
+
+            layout_controller.switch_to(target_layout)?;
+            thread::sleep(Duration::from_millis(12));
+
+            // Инъекция replacement
+            for ch in replacement.chars() {
+                emit_char(virtual_keyboard, target_layout, ch, state.modifiers.caps_lock)?;
+                state.suppressor.increment_injected();
+                thread::sleep(InjectionSuppressor::injection_delay());
+            }
+
+            // Очищаем токен и добавляем текущий символ после конвертации
+            state.token.clear();
+            state.token.push(ch);
+
+            let mut guard = app.lock();
+            guard.active_layout = target_layout;
+            guard.last_error = None;
+            if let Err(error) = guard.persist() {
+                guard.last_error = Some(error.to_string());
+            }
+
+            return Ok(());
+        }
+    }
 
     if is_boundary(ch) {
         if state.token.is_empty() {
@@ -398,10 +480,22 @@ fn sync_layout(
     layout_controller: &mut dyn LayoutController,
     app: &Arc<Mutex<DaemonApp>>,
 ) -> Result<Layout> {
+    // Phase 1: Get fallback value with lock, then release immediately
+    // This prevents holding the lock during the backend call to current_layout()
+    let fallback_layout = {
+        let guard = app.lock();
+        guard.active_layout
+    }; // ← Mutex released here
+
+    // Phase 2: Call backend WITHOUT holding the app mutex
+    // This prevents deadlock if the backend needs to access shared resources
     let current_layout = layout_controller
         .current_layout()
-        .unwrap_or_else(|_| app.lock().active_layout);
+        .unwrap_or(fallback_layout);
+
+    // Phase 3: Update app state with new lock
     app.lock().active_layout = current_layout;
+
     Ok(current_layout)
 }
 
@@ -458,6 +552,7 @@ fn discover_keyboard_devices(config: &BackendConfig) -> Result<Vec<InputDevice>>
             name,
             path: path_string,
             device,
+            grabbed: false,
         });
     }
 
@@ -510,6 +605,7 @@ fn spawn_reader_thread(
     stop: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
+        // Try to grab the device
         if let Err(error) = input_device.device.grab() {
             let _ = sender.send(ReaderMessage::Error(format!(
                 "failed to grab {} ({}): {error}",
@@ -517,6 +613,9 @@ fn spawn_reader_thread(
             )));
             return;
         }
+
+        // Mark as grabbed - Drop will ungrab on any exit (including panic)
+        input_device.grabbed = true;
 
         info!(
             "grabbing keyboard device: {} ({})",
@@ -545,7 +644,7 @@ fn spawn_reader_thread(
             }
         }
 
-        let _ = input_device.device.ungrab();
+        // Drop will call ungrab() automatically
     });
 }
 
@@ -631,6 +730,15 @@ struct InputDevice {
     name: String,
     path: String,
     device: Device,
+    grabbed: bool,
+}
+
+impl Drop for InputDevice {
+    fn drop(&mut self) {
+        if self.grabbed {
+            let _ = self.device.ungrab();
+        }
+    }
 }
 
 enum ReaderMessage {

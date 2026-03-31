@@ -5,7 +5,7 @@
 
 use myswitcher_config::{AppConfig, AppPaths};
 use myswitcher_core::{EngineConfig, ExceptionSet, Layout, LearningStore};
-use myswitcher_daemon::{app::DaemonApp, selected_text::convert_selected_text, stats::DaemonStats};
+use myswitcher_daemon::{app::DaemonApp, selected_text::convert_selected_text_auto, stats::DaemonStats};
 use myswitcher_platform::{
     clear_selection, get_clipboard_backend, get_selection, set_selection, ClipboardBackend,
     ClipboardError, ClipboardResult, DEFAULT_SELECTION_TIMEOUT_MS,
@@ -97,15 +97,15 @@ fn test_clipboard_error_is_error() {
     let _as_error: &dyn std::error::Error = &err;
 }
 
-/// Test that convert_selected_text function signature exists.
+/// Test that convert_selected_text_auto function signature exists.
 #[test]
 fn test_convert_selected_text_signature() {
     // This test verifies that the function exists with the expected signature.
     // It will fail to compile if the function doesn't exist or has wrong signature.
-    let _fn_ptr: fn(&mut DaemonApp) -> ClipboardResult<String> = convert_selected_text;
+    let _fn_ptr: fn(&mut DaemonApp) -> ClipboardResult<String> = convert_selected_text_auto;
 }
 
-/// Test that convert_selected_text handles no backend gracefully.
+/// Test that convert_selected_text_auto handles no backend gracefully.
 #[test]
 fn test_convert_selected_text_no_backend() {
     // Create a minimal DaemonApp for testing
@@ -137,7 +137,7 @@ fn test_convert_selected_text_no_backend() {
     };
 
     // This should not panic even if no backend is available
-    let result = convert_selected_text(&mut app);
+    let result = convert_selected_text_auto(&mut app);
 
     // Result can be:
     // - Ok with empty string (no selection)
@@ -186,7 +186,7 @@ fn test_selected_text_conversions_stat_tracking() {
     assert_eq!(snapshot.selected_text_conversions, 3);
 }
 
-/// Test that convert_selected_text updates stats on success.
+/// Test that convert_selected_text_auto updates stats on success.
 #[test]
 fn test_convert_selected_text_updates_stats() {
     // Create a minimal DaemonApp for testing
@@ -218,7 +218,7 @@ fn test_convert_selected_text_updates_stats() {
     };
 
     let initial_count = app.stats.snapshot().selected_text_conversions;
-    let _ = convert_selected_text(&mut app);
+    let _ = convert_selected_text_auto(&mut app);
     let final_count = app.stats.snapshot().selected_text_conversions;
 
     // Count should increment on successful conversion or stay same on error

@@ -112,6 +112,9 @@ impl Default for InjectionSuppressor {
 /// TOCTOU (time-of-check-time-of-use) race conditions. The suppression
 /// check and injection start mark are performed under a single lock.
 ///
+/// The lock is held during the entire injection to prevent concurrent
+/// injection attempts and avoid race conditions.
+///
 /// # Arguments
 /// * `suppressor` - The injection suppressor to check
 /// * `_text` - The text to inject (for logging/context purposes)
@@ -141,7 +144,9 @@ where
     // Atomic mark: start new injection session
     inner.injection_start = Some(Instant::now());
     inner.injected_count = 0;
-    drop(inner); // Release lock before injection to avoid blocking other threads
+
+    // Hold the lock during injection to prevent concurrent injection attempts
+    // This prevents race conditions where multiple threads could inject simultaneously
 
     inject_fn()?;
 

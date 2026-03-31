@@ -11,5 +11,7 @@ KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*keyboard*", GROUP="myswitch
 KERNEL=="event*", SUBSYSTEM=="input", GROUP="myswitcher", MODE="0660"
 
 # Rule for /dev/uinput - required for injecting corrected keystrokes
+# Multiple matches for compatibility across different kernel configurations
 KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="myswitcher", MODE="0660"
 KERNEL=="uinput", SUBSYSTEM=="input", GROUP="myswitcher", MODE="0660"
+KERNEL=="uinput", MODE="0660", GROUP="myswitcher"

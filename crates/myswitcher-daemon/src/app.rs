@@ -10,6 +10,14 @@ use crate::crash_recovery::{CrashRecoveryManager, CrashState, CrashStats};
 use crate::selected_text::convert_selected_text_auto;
 use crate::stats::DaemonStats;
 
+/// Result of a token conversion operation.
+#[derive(Debug, Clone)]
+pub struct ConversionResult {
+    pub original: String,
+    pub replacement: String,
+    pub target_layout: Layout,
+}
+
 #[derive(Debug)]
 pub struct DaemonApp {
     pub config: AppConfig,
@@ -155,6 +163,74 @@ impl DaemonApp {
     /// This is a convenience method for keyboard hotkey handlers.
     pub fn handle_convert_selection(&mut self) -> Result<String, String> {
         convert_selected_text_auto(self).map_err(|e| e.to_string())
+    }
+
+    /// Handle last word conversion from the current token buffer.
+    ///
+    /// This is called when the user presses the Pause hotkey to convert
+    /// the word they just typed.
+    ///
+    /// # Arguments
+    /// * `token` - The current token buffer from the input state
+    /// * `token_layout` - The layout that was active when the token was typed
+    ///
+    /// # Returns
+    /// * `Ok(ConversionResult)` - The conversion result with replacement and target layout
+    /// * `Err(String)` - Error message if conversion failed
+    pub fn handle_convert_last_word(
+        &mut self,
+        token: &str,
+        token_layout: Layout,
+    ) -> Result<ConversionResult, String> {
+        if token.is_empty() {
+            return Err("No token to convert".to_string());
+        }
+
+        // Process the token through the decision engine
+        let decision = self.process_token(
+            token,
+            DecisionContext {
+                active_layout: token_layout,
+                field_kind: FieldKind::Normal,
+                manual: true,
+                ..DecisionContext::default()
+            },
+        );
+
+        let converted = decision
+            .replacement
+            .clone()
+            .unwrap_or_else(|| token.to_string());
+
+        // If a replacement was made, update learning store
+        if let Some(replacement) = decision.replacement.as_deref() {
+            if replacement != token {
+                // Update learning store
+                let target_layout = decision.target_layout.unwrap_or(token_layout);
+                self.engine.observe_user_choice(
+                    &token.to_lowercase(),
+                    &replacement.to_lowercase(),
+                    target_layout,
+                );
+
+                // Persist changes
+                if let Err(e) = self.persist() {
+                    self.last_error = Some(format!("failed to persist: {}", e));
+                }
+
+                return Ok(ConversionResult {
+                    original: token.to_string(),
+                    replacement: replacement.to_string(),
+                    target_layout,
+                });
+            }
+        }
+
+        Ok(ConversionResult {
+            original: token.to_string(),
+            replacement: converted,
+            target_layout: token_layout,
+        })
     }
 
     pub fn persist(&self) -> Result<()> {

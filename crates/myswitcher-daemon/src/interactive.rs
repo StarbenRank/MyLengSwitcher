@@ -4,7 +4,7 @@ use std::{
         mpsc, Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -147,6 +147,47 @@ fn handle_event(
     let value = event.value();
     state.modifiers.update(key, value);
 
+    // Проверка DoubleShift (быстрое двойное нажатие Shift)
+    if key == Key::KEY_LEFTSHIFT || key == Key::KEY_RIGHTSHIFT {
+        if state.check_double_shift(value != 0) {
+            info!("DoubleShift detected, triggering last word conversion");
+            let token = state.token.clone();
+            let token_layout = state.token_layout;
+            
+            if !token.is_empty() {
+                let mut guard = app.lock();
+                match guard.handle_convert_last_word(&token, token_layout) {
+                    Ok(result) => {
+                        if result.replacement != token {
+                            info!("DoubleShift converted: '{}' -> '{}'", token, result.replacement);
+                            drop(guard);
+                            if let Err(e) = replace_last_token(ReplaceParams {
+                                virtual_keyboard,
+                                layout_controller,
+                                original_token: &token,
+                                boundary: ' ',
+                                replacement: &result.replacement,
+                                target_layout: result.target_layout,
+                                caps_lock: state.modifiers.caps_lock,
+                                suppressor: &state.suppressor,
+                            }) {
+                                warn!("Failed to inject DoubleShift replacement: {}", e);
+                                let mut guard = app.lock();
+                                guard.last_error = Some(format!("DoubleShift injection failed: {}", e));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!("DoubleShift conversion failed: {}", e);
+                        let mut guard = app.lock();
+                        guard.last_error = Some(format!("DoubleShift conversion failed: {}", e));
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+
     if value == 0 {
         return Ok(());
     }
@@ -163,6 +204,52 @@ fn handle_event(
         if let Err(e) = guard.handle_convert_selection() {
             warn!("Failed to convert selected text: {}", e);
             guard.last_error = Some(format!("Selected text conversion failed: {}", e));
+        }
+        return Ok(());
+    }
+
+    // Проверка hotkey для конвертации последнего слова (Pause без модификаторов)
+    if key == Key::KEY_PAUSE && !state.modifiers.ctrl && !state.modifiers.shift && !state.modifiers.alt && !state.modifiers.meta {
+        info!("Pause pressed, triggering last word conversion");
+        let token = state.token.clone();
+        let token_layout = state.token_layout;
+        
+        if token.is_empty() {
+            info!("Pause pressed but no token to convert");
+            return Ok(());
+        }
+        
+        let mut guard = app.lock();
+        match guard.handle_convert_last_word(&token, token_layout) {
+            Ok(result) => {
+                if result.replacement != token {
+                    info!("Last word converted: '{}' -> '{}'", token, result.replacement);
+                    // Release the guard before injecting
+                    drop(guard);
+                    // Inject the replacement: backspace the token + boundary, then type replacement
+                    if let Err(e) = replace_last_token(ReplaceParams {
+                        virtual_keyboard,
+                        layout_controller,
+                        original_token: &token,
+                        boundary: ' ',  // Use space as boundary
+                        replacement: &result.replacement,
+                        target_layout: result.target_layout,
+                        caps_lock: state.modifiers.caps_lock,
+                        suppressor: &state.suppressor,
+                    }) {
+                        warn!("Failed to inject replacement: {}", e);
+                        let mut guard = app.lock();
+                        guard.last_error = Some(format!("Injection failed: {}", e));
+                    }
+                } else {
+                    info!("No conversion needed for token: '{}'", token);
+                }
+            }
+            Err(e) => {
+                warn!("Failed to convert last word: {}", e);
+                let mut guard = app.lock();
+                guard.last_error = Some(format!("Last word conversion failed: {}", e));
+            }
         }
         return Ok(());
     }
@@ -557,6 +644,10 @@ struct RuntimeState {
     token_layout: Layout,
     modifiers: ModifierState,
     suppressor: InjectionSuppressor,
+    /// Track last shift press time for DoubleShift detection
+    last_shift_press: Option<Instant>,
+    /// Count consecutive shift presses
+    shift_press_count: u8,
 }
 
 impl RuntimeState {
@@ -566,6 +657,8 @@ impl RuntimeState {
             token_layout: initial_layout,
             modifiers: ModifierState::default(),
             suppressor: InjectionSuppressor::new(),
+            last_shift_press: None,
+            shift_press_count: 0,
         }
     }
 
@@ -575,6 +668,35 @@ impl RuntimeState {
 
     fn pop_token_char(&mut self) {
         self.token.pop();
+    }
+
+    /// Check if this is a DoubleShift gesture (two quick shift presses)
+    fn check_double_shift(&mut self, shift_pressed: bool) -> bool {
+        if shift_pressed {
+            let now = Instant::now();
+            
+            // Reset if too much time has passed (>500ms)
+            if let Some(last_press) = self.last_shift_press {
+                if now.duration_since(last_press).as_millis() > 500 {
+                    self.shift_press_count = 0;
+                }
+            }
+            
+            self.shift_press_count = self.shift_press_count.saturating_add(1);
+            self.last_shift_press = Some(now);
+            
+            // DoubleShift detected on second press
+            if self.shift_press_count >= 2 {
+                self.shift_press_count = 0;
+                self.last_shift_press = None;
+                return true;
+            }
+        } else {
+            // Shift released
+            self.last_shift_press = None;
+        }
+        
+        false
     }
 }
 

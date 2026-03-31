@@ -74,8 +74,25 @@ reload_udev() {
 
 # Add current user to myswitcher group
 add_user_to_group() {
-    local current_user="${SUDO_USER:-$(whoami)}"
-    
+    local current_user="${SUDO_USER:-}"
+
+    # Fallback: если SUDO_USER пуст, попробовать $USER, logname или whoami
+    if [[ -z "$current_user" || "$current_user" = "root" ]]; then
+        current_user="${USER:-}"
+    fi
+    if [[ -z "$current_user" || "$current_user" = "root" ]]; then
+        current_user="$(logname 2>/dev/null || true)"
+    fi
+    if [[ -z "$current_user" || "$current_user" = "root" ]]; then
+        current_user="$(whoami)"
+    fi
+
+    # Финальная проверка: не root ли это
+    if [[ "$current_user" = "root" ]]; then
+        log_error "Cannot determine non-root user. Please run with sudo -E or set \$USER"
+        exit 1
+    fi
+
     if id -nG "${current_user}" | grep -qw "${GROUP_NAME}"; then
         log_info "User '${current_user}' is already in group '${GROUP_NAME}'"
     else

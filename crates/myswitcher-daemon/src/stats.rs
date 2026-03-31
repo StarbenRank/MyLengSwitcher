@@ -11,9 +11,12 @@ pub struct DaemonStats {
     pub skipped_technical: u64,
     pub bypassed_contexts: u64,
     pub backend_failures: u64,
+    #[serde(default)]
     pub selected_text_conversions: u64,
+    #[serde(default)]
     /// Total keystrokes processed (tracked for crash recovery).
     pub total_keystrokes: u64,
+    #[serde(default)]
     /// False positives count (tracked for crash recovery).
     pub false_positives: u64,
     /// Daemon start time for uptime calculation.

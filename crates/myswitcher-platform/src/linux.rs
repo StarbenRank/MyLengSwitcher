@@ -3,6 +3,8 @@ use std::io::{self, Read};
 use anyhow::{bail, Result};
 use myswitcher_config::BackendMode;
 
+use crate::{has_readable_input_device, has_writable_uinput};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     StdinDemo,
@@ -38,7 +40,7 @@ impl StdinDemoBackend {
 }
 
 pub fn probe_evdev_access() -> Result<()> {
-    if std::path::Path::new("/dev/input").exists() && std::path::Path::new("/dev/uinput").exists() {
+    if has_readable_input_device() && has_writable_uinput() {
         return Ok(());
     }
 

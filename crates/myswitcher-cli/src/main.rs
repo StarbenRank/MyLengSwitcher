@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use myswitcher_config::{load_learning, AppConfig, AppPaths};
 use myswitcher_core::{keyboard, DecisionContext, DecisionEngine, FieldKind, Layout};
 use myswitcher_ipc::{request, ClientRequest};
-use myswitcher_platform::probe_platform;
+use myswitcher_platform::{probe_platform, PlatformDiagnostics, SessionType, SupportLevel};
 use serde_json::json;
 
 #[derive(Debug, Parser)]
@@ -138,6 +138,7 @@ async fn main() -> Result<()> {
         }
         Command::Doctor => {
             let diagnostics = probe_platform(config.backend.mode, Some(&config.backend));
+            let setup_recommendations = doctor_recommendations(&paths, &diagnostics);
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -146,6 +147,7 @@ async fn main() -> Result<()> {
                     "config_path": config_path,
                     "socket_path": socket_path,
                     "platform": diagnostics,
+                    "setup_recommendations": setup_recommendations,
                 }))?
             );
         }
@@ -156,6 +158,81 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn doctor_recommendations(paths: &AppPaths, diagnostics: &PlatformDiagnostics) -> Vec<String> {
+    let mut items = Vec::new();
+    let missing_device_access = !diagnostics.evdev_access || !diagnostics.uinput_access;
+    let missing_clipboard = !diagnostics.clipboard.available;
+
+    if missing_device_access && missing_clipboard {
+        items.push(match install_script_hint(paths, "--full-access") {
+            Some(script) => format!(
+                "Run `{script}`, then log out and back in so device access and selected-text clipboard support both become available."
+            ),
+            None => "Install the MySwitcher udev rules, add your account to the `myswitcher` group, install `wl-clipboard` or `xclip`/`xsel`, then log out and back in so device access becomes active for your session.".to_string(),
+        });
+    } else if missing_device_access {
+        items.push(match install_script_hint(paths, "--udev-only") {
+            Some(script) => format!(
+                "Run `{script}`, then log out and back in so /dev/input and /dev/uinput access becomes active for your session."
+            ),
+            None => "Install the MySwitcher udev rules, add your account to the `myswitcher` group, then log out and back in so /dev/input and /dev/uinput access becomes active for your session.".to_string(),
+        });
+    } else if missing_clipboard {
+        items.push(match install_script_hint(paths, "--clipboard-only") {
+            Some(script) => format!(
+                "Run `{script}` or install `wl-clipboard` / `xclip` / `xsel` manually to enable selected-text conversion."
+            ),
+            None => {
+                "Install `wl-clipboard` or `xclip`/`xsel` to enable selected-text conversion."
+                    .to_string()
+            }
+        });
+    }
+
+    if diagnostics.session_type == SessionType::Wayland
+        && diagnostics.backend.support_level != SupportLevel::Full
+        && diagnostics.backend.requires_input_devices
+    {
+        items.push(
+            "Wayland full automation still requires the evdev/uinput path even when compositor or KDE DBus layout switching is already available."
+                .to_string(),
+        );
+    }
+
+    if diagnostics.evdev_access && diagnostics.uinput_access {
+        items.push(
+            "Enable the user service from the GUI Settings page, or run `systemctl --user enable --now myswitcherd.service` if you want login-time autostart."
+                .to_string(),
+        );
+    }
+
+    if items.is_empty() {
+        items
+            .push("No missing runtime prerequisites detected for the current backend.".to_string());
+    }
+
+    items
+}
+
+fn install_script_hint(paths: &AppPaths, mode: &str) -> Option<String> {
+    if let Some(root) = &paths.portable_root {
+        let portable = root.join("scripts/install-udev-polkit.sh");
+        if portable.exists() {
+            return Some(format!("pkexec {} {mode}", portable.display()));
+        }
+    }
+
+    let packaged = PathBuf::from("/usr/share/myswitcher/install-udev-polkit.sh");
+    if packaged.exists() {
+        return Some(format!("pkexec {} {mode}", packaged.display()));
+    }
+
+    let cwd_script = PathBuf::from("scripts/install-udev-polkit.sh");
+    cwd_script
+        .exists()
+        .then(|| format!("pkexec {} {mode}", cwd_script.display()))
 }
 
 fn convert_local(

@@ -1,4 +1,9 @@
-use std::{env, path::Path, process::Command};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    path::Path,
+    process::Command,
+};
 
 use myswitcher_config::{BackendConfig, BackendMode};
 use serde::{Deserialize, Serialize};
@@ -125,8 +130,8 @@ pub fn probe_platform(
 ) -> PlatformDiagnostics {
     let session_type = detect_session_type();
     let clipboard = probe_clipboard_capability();
-    let evdev_access = Path::new("/dev/input").exists();
-    let uinput_access = Path::new("/dev/uinput").exists();
+    let evdev_access = has_readable_input_device();
+    let uinput_access = has_writable_uinput();
 
     PlatformDiagnostics {
         preferred_mode: format!("{preferred_mode:?}").to_ascii_lowercase(),
@@ -145,6 +150,28 @@ pub fn probe_platform(
         evdev_access,
         uinput_access,
     }
+}
+
+pub fn has_readable_input_device() -> bool {
+    let input_dir = Path::new("/dev/input");
+    if !input_dir.exists() {
+        return false;
+    }
+
+    let Ok(entries) = fs::read_dir(input_dir) else {
+        return false;
+    };
+
+    entries.flatten().any(|entry| {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        name.starts_with("event") && File::open(entry.path()).is_ok()
+    })
+}
+
+pub fn has_writable_uinput() -> bool {
+    let uinput = Path::new("/dev/uinput");
+    uinput.exists() && OpenOptions::new().write(true).open(uinput).is_ok()
 }
 
 pub fn probe_clipboard_capability() -> ClipboardCapability {

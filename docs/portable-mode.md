@@ -45,10 +45,17 @@ The launcher searches in this order:
 
 ## First Full-Access Step
 
-Use the GUI button that runs `scripts/install-udev-polkit.sh`, or run it manually with root privileges:
+Use `Settings -> Full Access Setup -> Enable full access path`, or run the same privileged script manually:
 
 ```bash
-pkexec ./scripts/install-udev-polkit.sh
+pkexec ./scripts/install-udev-polkit.sh --full-access
 ```
+
+That setup path:
+
+- installs udev rules for `/dev/input` and `/dev/uinput`
+- adds the current account to the `myswitcher` group
+- installs `wl-clipboard` and `xclip` by default when a supported package manager is present
+- enables the user service from the GUI when the session is ready for it
 
 Then re-login so the `myswitcher` group membership becomes effective.

@@ -10,9 +10,10 @@ pub mod window;
 pub mod x11;
 
 pub use capabilities::{
-    desktop_environment, detect_session_type, detect_wayland_flavor, is_kde_session,
-    probe_clipboard_capability, probe_platform, BackendCapabilities, ClipboardCapability,
-    PlatformDiagnostics, SessionType, SupportLevel, WaylandFlavor,
+    desktop_environment, detect_session_type, detect_wayland_flavor, has_readable_input_device,
+    has_writable_uinput, is_kde_session, probe_clipboard_capability, probe_platform,
+    BackendCapabilities, ClipboardCapability, PlatformDiagnostics, SessionType, SupportLevel,
+    WaylandFlavor,
 };
 pub use clipboard::{
     clear_selection, get_clipboard_backend, get_selection, set_selection, ClipboardBackend,

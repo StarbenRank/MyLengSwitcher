@@ -27,10 +27,21 @@ This is the primary target environment for the current implementation.
 
 ### Full Access Installed Mode
 
-- install udev rules
-- ensure user is in group `myswitcher`
-- re-login
-- optionally install the user service from the GUI
+Recommended flow:
+
+1. Launch `MySwitcher.desktop`
+2. Open `Settings -> Full Access Setup`
+3. Click `Enable full access path`
+4. Re-login if prompted
+5. Keep `Autostart` enabled if you want `myswitcherd.service` to start with the session
+
+The same setup can be executed manually with:
+
+```bash
+pkexec ./scripts/install-udev-polkit.sh --full-access
+```
+
+That path installs udev rules, ensures the account is in group `myswitcher`, installs clipboard tools for selected-text conversion, and prepares the user service path.
 
 That enables `evdev/kde-dbus` full mode:
 

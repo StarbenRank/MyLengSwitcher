@@ -70,13 +70,21 @@ Portable-mode details: [portable-mode.md](/home/maxpc/Документы/MySwitc
 
 Portable mode starts the GUI and diagnostics, but full global auto-switching still requires input-device access.
 
-Install udev rules:
+The intended path is now:
+
+1. Launch `MySwitcher.desktop`
+2. Open `Settings -> Full Access Setup`
+3. Click `Enable full access path`
+4. Re-login if the GUI says the `myswitcher` group is configured but the current session still needs it
+5. Leave `Autostart` enabled if you want the daemon to start with your session
+
+The GUI runs the privileged setup script for you. If you prefer the terminal, use:
 
 ```bash
-pkexec ./scripts/install-udev-polkit.sh
+pkexec ./scripts/install-udev-polkit.sh --full-access
 ```
 
-Then re-login so the `myswitcher` group becomes effective. After that, install/enable the user service from the GUI if desired.
+That installs udev rules, adds the account to the `myswitcher` group, and installs clipboard tooling for selected-text conversion. Then re-login so the new group membership becomes effective. The GUI will enable the user service automatically when it can, or you can do it manually with `systemctl --user enable --now myswitcherd.service`.
 
 ## CLI
 

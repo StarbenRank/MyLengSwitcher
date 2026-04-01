@@ -24,6 +24,7 @@
 
 - Selected-text conversion is available only when one of these backends exists: `xclip`, `xsel`, or `wl-copy` + `wl-paste`.
 - If none of them are present, MySwitcher still starts and reports that selected-text conversion is unavailable instead of failing at startup.
+- The GUI `Full Access Setup` card can install clipboard tools on supported distributions instead of forcing a manual package step.
 
 ## KDE Plasma Wayland Priority
 
@@ -32,3 +33,4 @@ The project treats `Manjaro/Arch + KDE Plasma Wayland + qdbus6` as the primary n
 1. `kde-dbus` is used for layout awareness/switching.
 2. `evdev + uinput` upgrades KDE Wayland from partial support to full support.
 3. If `/dev/input` or `/dev/uinput` access is missing, the app stays usable in degraded mode and explains why.
+4. The intended setup path is GUI-driven: enable full access, re-login if group membership was just granted, then leave the user service enabled for autostart.

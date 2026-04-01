@@ -11,4 +11,4 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 myswitcher-core = { path = "../myswitcher-core" }
-
+myswitcher-platform = { path = "../myswitcher-platform" }

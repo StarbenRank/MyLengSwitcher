@@ -5,16 +5,23 @@ use std::{
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use myswitcher_core::{EngineConfig, ExceptionSet, LearningStore};
+use myswitcher_core::{EngineConfig, ExceptionSet, LearningStore, TinyModelConfig};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
     pub general: GeneralConfig,
+    pub dictionaries: DictionaryConfig,
+    pub engine: EngineSection,
     pub hotkeys: HotkeyConfig,
     pub backend: BackendConfig,
+    pub x11: X11Config,
+    pub wayland: WaylandConfig,
     pub exceptions: ExceptionsConfig,
+    pub learning: LearningConfig,
+    pub privacy: PrivacyConfig,
+    pub tiny_nn: TinyModelConfig,
     pub debug: DebugConfig,
     pub sounds: SoundConfig,
     pub gui: GuiConfig,
@@ -28,8 +35,10 @@ impl AppConfig {
 
         let content = fs::read_to_string(path)
             .with_context(|| format!("failed to read config from {}", path.display()))?;
-        toml::from_str(&content)
-            .with_context(|| format!("failed to parse config {}", path.display()))
+        let config = toml::from_str::<Self>(&content)
+            .with_context(|| format!("failed to parse config {}", path.display()))?;
+        config.validate()?;
+        Ok(config)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -44,21 +53,79 @@ impl AppConfig {
 
     pub fn engine_config(&self) -> EngineConfig {
         EngineConfig {
-            min_auto_len: self.general.min_auto_len,
-            correction_threshold: self.general.correction_threshold,
-            confidence_margin: self.general.confidence_margin,
-            enable_typo_fix: self.general.enable_typo_fix,
-            enable_case_fix: self.general.enable_case_fix,
-            enable_yofication: self.general.enable_yofication,
+            min_auto_len: self
+                .engine
+                .min_auto_len
+                .unwrap_or(self.general.min_auto_len),
+            correction_threshold: self
+                .engine
+                .correction_threshold
+                .unwrap_or(self.general.correction_threshold),
+            confidence_margin: self
+                .engine
+                .confidence_margin
+                .unwrap_or(self.general.confidence_margin),
+            enable_typo_fix: self
+                .engine
+                .enable_typo_fix
+                .unwrap_or(self.general.enable_typo_fix),
+            enable_case_fix: self
+                .engine
+                .enable_case_fix
+                .unwrap_or(self.general.enable_case_fix),
+            enable_yofication: self
+                .engine
+                .enable_yofication
+                .unwrap_or(self.general.enable_yofication),
+            tiny_nn: self.tiny_nn.clone(),
         }
     }
 
     pub fn exception_set(&self) -> ExceptionSet {
+        let mut apps = self.exceptions.apps.clone();
+        for item in &self.backend.excluded_window_classes {
+            if !apps
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(item))
+            {
+                apps.push(item.clone());
+            }
+        }
+
         ExceptionSet {
             words: self.exceptions.words.clone(),
-            apps: self.exceptions.apps.clone(),
+            apps,
             abbreviations: self.exceptions.abbreviations.clone(),
         }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.general.min_auto_len > 0,
+            "general.min_auto_len must be > 0"
+        );
+        anyhow::ensure!(
+            self.general.correction_threshold.is_finite(),
+            "general.correction_threshold must be finite"
+        );
+        anyhow::ensure!(
+            self.general.confidence_margin.is_finite(),
+            "general.confidence_margin must be finite"
+        );
+        anyhow::ensure!(
+            self.tiny_nn.max_samples > 0,
+            "tiny_nn.max_samples must be > 0"
+        );
+        anyhow::ensure!(
+            self.tiny_nn.min_samples_before_influence <= self.tiny_nn.max_samples,
+            "tiny_nn.min_samples_before_influence must not exceed tiny_nn.max_samples"
+        );
+        anyhow::ensure!(
+            self.backend.kde_dbus_service.is_empty()
+                || self.backend.kde_dbus_service.starts_with("org.kde."),
+            "backend.kde_dbus_service must point to KDE keyboard DBus service"
+        );
+        Ok(())
     }
 }
 
@@ -72,6 +139,34 @@ pub struct GeneralConfig {
     pub enable_case_fix: bool,
     pub enable_yofication: bool,
     pub allow_manual_in_terminal: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct EngineSection {
+    pub min_auto_len: Option<usize>,
+    pub correction_threshold: Option<f32>,
+    pub confidence_margin: Option<f32>,
+    pub enable_typo_fix: Option<bool>,
+    pub enable_case_fix: Option<bool>,
+    pub enable_yofication: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DictionaryConfig {
+    pub enable_external_dicts: bool,
+    pub max_dict_words: usize,
+    pub dict_path: String,
+}
+
+impl Default for DictionaryConfig {
+    fn default() -> Self {
+        Self {
+            enable_external_dicts: true,
+            max_dict_words: 10000,
+            dict_path: "dictionaries".to_string(),
+        }
+    }
 }
 
 impl Default for GeneralConfig {
@@ -101,7 +196,7 @@ impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             toggle_auto: "Ctrl+Shift+Space".to_string(),
-            convert_last_word: "Pause".to_string(),
+            convert_last_word: "DoubleShift".to_string(),
             convert_selection: "Ctrl+Pause".to_string(),
             switch_layout: "Alt+Shift".to_string(),
         }
@@ -110,13 +205,38 @@ impl Default for HotkeyConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendConfig {
+    #[serde(default = "default_backend_mode")]
     pub mode: BackendMode,
     pub enable_evdev: bool,
     pub enable_x11: bool,
     pub enable_wayland: bool,
+    /// Wayland method preference: auto, kde-dbus, sway-ipc, hyprland-ipc, evdev
+    #[serde(default = "default_wayland_method")]
+    pub wayland_method: String,
+    /// X11 method preference: auto, xrecord, xkb
+    #[serde(default = "default_x11_method")]
+    pub x11_method: String,
+    #[serde(default = "default_kde_dbus_service")]
+    pub kde_dbus_service: String,
     pub monitored_devices: Vec<String>,
     pub excluded_window_classes: Vec<String>,
     pub socket_path: Option<PathBuf>,
+}
+
+fn default_backend_mode() -> BackendMode {
+    BackendMode::Evdev
+}
+
+fn default_wayland_method() -> String {
+    "auto".to_string()
+}
+
+fn default_x11_method() -> String {
+    "auto".to_string()
+}
+
+fn default_kde_dbus_service() -> String {
+    "org.kde.keyboard".to_string()
 }
 
 impl Default for BackendConfig {
@@ -126,6 +246,9 @@ impl Default for BackendConfig {
             enable_evdev: true,
             enable_x11: true,
             enable_wayland: true,
+            wayland_method: "auto".to_string(),
+            x11_method: "auto".to_string(),
+            kde_dbus_service: default_kde_dbus_service(),
             monitored_devices: Vec::new(),
             excluded_window_classes: vec![
                 "steam_app".to_string(),
@@ -133,6 +256,42 @@ impl Default for BackendConfig {
                 "virt-manager".to_string(),
             ],
             socket_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct X11Config {
+    pub prefer_xkb: bool,
+    pub query_active_window: bool,
+}
+
+impl Default for X11Config {
+    fn default() -> Self {
+        Self {
+            prefer_xkb: true,
+            query_active_window: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WaylandConfig {
+    pub prefer_kde_dbus: bool,
+    pub prefer_sway_ipc: bool,
+    pub prefer_hyprland_ipc: bool,
+    pub allow_generic_manual_mode: bool,
+}
+
+impl Default for WaylandConfig {
+    fn default() -> Self {
+        Self {
+            prefer_kde_dbus: true,
+            prefer_sway_ipc: true,
+            prefer_hyprland_ipc: true,
+            allow_generic_manual_mode: true,
         }
     }
 }
@@ -151,6 +310,40 @@ pub struct ExceptionsConfig {
     pub words: Vec<String>,
     pub apps: Vec<String>,
     pub abbreviations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LearningConfig {
+    pub enabled: bool,
+    pub max_entries: usize,
+    pub observe_manual_corrections: bool,
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 2048,
+            observe_manual_corrections: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub offline_only: bool,
+    pub telemetry_enabled: bool,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            offline_only: true,
+            telemetry_enabled: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +382,8 @@ pub struct GuiConfig {
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
+    pub portable_mode: bool,
+    pub portable_root: Option<PathBuf>,
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
@@ -197,10 +392,17 @@ pub struct AppPaths {
     pub config_path: PathBuf,
     pub learning_path: PathBuf,
     pub stats_path: PathBuf,
+    pub ml_model_path: PathBuf,
+    pub ml_feedback_path: PathBuf,
+    pub crash_state_path: PathBuf,
 }
 
 impl AppPaths {
     pub fn resolve() -> Result<Self> {
+        if let Some(root) = portable_root_from_env() {
+            return Self::resolve_portable(root);
+        }
+
         let dirs = ProjectDirs::from("io", "myswitcher", "MySwitcher")
             .context("failed to resolve XDG directories")?;
 
@@ -213,10 +415,39 @@ impl AppPaths {
         let log_dir = state_dir.join("logs");
 
         Ok(Self {
+            portable_mode: false,
+            portable_root: None,
             socket_path: state_dir.join("myswitcherd.sock"),
             config_path: config_dir.join("config.toml"),
             learning_path: data_dir.join("learning.json"),
             stats_path: state_dir.join("stats.json"),
+            ml_model_path: data_dir.join("tiny_model.json"),
+            ml_feedback_path: data_dir.join("ml_feedback.json"),
+            crash_state_path: state_dir.join("crash_state.json"),
+            config_dir,
+            data_dir,
+            state_dir,
+            log_dir,
+        })
+    }
+
+    fn resolve_portable(root: PathBuf) -> Result<Self> {
+        let portable_dir = root.join(".myswitcher-portable");
+        let config_dir = portable_dir.join("config");
+        let data_dir = portable_dir.join("data");
+        let state_dir = portable_dir.join("state");
+        let log_dir = state_dir.join("logs");
+
+        Ok(Self {
+            portable_mode: true,
+            portable_root: Some(root),
+            socket_path: state_dir.join("myswitcherd.sock"),
+            config_path: config_dir.join("config.toml"),
+            learning_path: data_dir.join("learning.json"),
+            stats_path: state_dir.join("stats.json"),
+            ml_model_path: data_dir.join("tiny_model.json"),
+            ml_feedback_path: data_dir.join("ml_feedback.json"),
+            crash_state_path: state_dir.join("crash_state.json"),
             config_dir,
             data_dir,
             state_dir,
@@ -266,4 +497,32 @@ where
 
 pub fn load_learning(path: &Path) -> Result<LearningStore> {
     load_json_or_default(path)
+}
+
+fn portable_root_from_env() -> Option<PathBuf> {
+    std::env::var_os("MYSWITCHER_PORTABLE_ROOT").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn exception_set_merges_backend_blacklist() {
+        let mut config = AppConfig::default();
+        config.exceptions.apps = vec!["code".to_string()];
+        config.backend.excluded_window_classes = vec!["gamescope".to_string(), "Code".to_string()];
+
+        let exceptions = config.exception_set();
+        assert!(exceptions.apps.iter().any(|item| item == "code"));
+        assert!(exceptions.apps.iter().any(|item| item == "gamescope"));
+        assert_eq!(
+            exceptions
+                .apps
+                .iter()
+                .filter(|item| item.eq_ignore_ascii_case("code"))
+                .count(),
+            1
+        );
+    }
 }

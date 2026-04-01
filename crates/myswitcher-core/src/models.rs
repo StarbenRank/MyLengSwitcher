@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    scorer::ScoreBreakdown,
+    tiny_nn::{TinyFeatureVector, TinyModelClass},
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layout {
     EnUs,
@@ -69,6 +74,11 @@ pub enum DecisionReason {
     ExceptionApp,
     UnsafeField,
     TechnicalToken,
+    UrlLike,
+    EmailLike,
+    FilePathLike,
+    IdentifierLike,
+    MixedScript,
     ShortToken,
     AlreadyBestCandidate,
     LowConfidence,
@@ -77,6 +87,8 @@ pub enum DecisionReason {
     CaseFixed,
     Yofied,
     LearnedPreference,
+    TinyModelAssist,
+    TinyModelVeto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -116,6 +128,8 @@ pub struct Decision {
     pub confidence: f32,
     pub reasons: Vec<DecisionReason>,
     pub details: String,
+    #[serde(default)]
+    pub explanation: Option<DecisionExplanation>,
 }
 
 impl Decision {
@@ -127,6 +141,7 @@ impl Decision {
             confidence: 0.0,
             reasons: vec![reason],
             details: details.into(),
+            explanation: None,
         }
     }
 
@@ -138,6 +153,7 @@ impl Decision {
             confidence: 0.0,
             reasons: vec![reason],
             details: details.into(),
+            explanation: None,
         }
     }
 
@@ -155,6 +171,44 @@ impl Decision {
             confidence,
             reasons,
             details: details.into(),
+            explanation: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateExplanation {
+    pub layout: Layout,
+    pub output: String,
+    pub normalized: String,
+    pub mapped: bool,
+    pub output_changed: bool,
+    pub reasons: Vec<DecisionReason>,
+    pub score: ScoreBreakdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TinyModelExplanation {
+    pub enabled: bool,
+    pub sample_count: usize,
+    pub min_samples_before_influence: usize,
+    pub predicted_class: TinyModelClass,
+    pub keep_probability: f32,
+    pub replace_ru_probability: f32,
+    pub replace_en_probability: f32,
+    pub delta_ru: f32,
+    pub delta_en: f32,
+    pub features: TinyFeatureVector,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecisionExplanation {
+    pub token: String,
+    pub baseline_layout: Layout,
+    pub baseline_score: ScoreBreakdown,
+    pub candidates: Vec<CandidateExplanation>,
+    pub improvement: f32,
+    pub hard_blocked: bool,
+    pub notes: Vec<String>,
+    pub tiny_model: Option<TinyModelExplanation>,
 }

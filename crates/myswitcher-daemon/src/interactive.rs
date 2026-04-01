@@ -13,15 +13,17 @@ use evdev::{
     AttributeSet, Device, EventType, InputEvent, InputEventKind, Key,
 };
 use myswitcher_config::{BackendConfig, BackendMode};
-use myswitcher_core::{DecisionAction, DecisionContext, FieldKind, Layout};
+use myswitcher_core::{Decision, DecisionAction, DecisionContext, FieldKind, Layout};
 use myswitcher_platform::{
-    create_layout_controller, is_boundary, InjectionSuppressor, LayoutController,
+    capture_active_window_context, create_layout_controller, is_boundary, ActiveWindowContext,
+    InjectionSuppressor, LayoutController,
 };
 use parking_lot::Mutex;
 use tracing::{error, info, warn};
 
 use crate::app::DaemonApp;
 use crate::health::BackendHealth;
+use crate::selected_text::prepare_selected_text_conversion;
 
 pub fn spawn_backend_thread(
     app: Arc<Mutex<DaemonApp>>,
@@ -98,19 +100,17 @@ fn run_backend_loop(
                 // Mark success on receiving events
                 health.mark_success();
 
-                // Проверка suppression перед форвардом событий
-                if !state.suppressor.is_suppressed() {
-                    forward_physical_batch(virtual_keyboard, &events)?;
-                }
-
                 for event in events {
-                    handle_event(
+                    let should_forward = handle_event(
                         app.clone(),
                         layout_controller,
                         virtual_keyboard,
                         state,
                         event,
                     )?;
+                    if should_forward {
+                        forward_physical_event(virtual_keyboard, event)?;
+                    }
                 }
             }
             Ok(ReaderMessage::Error(message)) => {
@@ -139,153 +139,75 @@ fn handle_event(
     virtual_keyboard: &mut VirtualDevice,
     state: &mut RuntimeState,
     event: InputEvent,
-) -> Result<()> {
+) -> Result<bool> {
     let InputEventKind::Key(key) = event.kind() else {
-        return Ok(());
+        return Ok(false);
     };
 
     let value = event.value();
     state.modifiers.update(key, value);
 
-    // Проверка DoubleShift (быстрое двойное нажатие Shift)
-    if key == Key::KEY_LEFTSHIFT || key == Key::KEY_RIGHTSHIFT {
+    if state.consume_suppressed_release(key, value) {
+        return Ok(false);
+    }
+
+    let hotkeys = { app.lock().hotkeys.clone() };
+
+    if hotkeys.convert_last_word.is_double_shift()
+        && (key == Key::KEY_LEFTSHIFT || key == Key::KEY_RIGHTSHIFT)
+    {
         if state.check_double_shift(value != 0) {
             info!("DoubleShift detected, triggering last word conversion");
-            let token = state.token.clone();
-            let token_layout = state.token_layout;
-
-            if !token.is_empty() {
-                let mut guard = app.lock();
-                match guard.handle_convert_last_word(&token, token_layout) {
-                    Ok(result) => {
-                        if result.replacement != token {
-                            info!("DoubleShift converted: '{}' -> '{}'", token, result.replacement);
-                            // Release the guard before injecting to avoid holding mutex during I/O
-                            drop(guard);
-                            if let Err(e) = replace_last_token(ReplaceParams {
-                                virtual_keyboard,
-                                layout_controller,
-                                original_token: &token,
-                                boundary: ' ',
-                                replacement: &result.replacement,
-                                target_layout: result.target_layout,
-                                caps_lock: state.modifiers.caps_lock,
-                                suppressor: &state.suppressor,
-                            }) {
-                                warn!("Failed to inject DoubleShift replacement: {}", e);
-                                let mut guard = app.lock();
-                                guard.last_error = Some(format!("DoubleShift injection failed: {}", e));
-                            } else {
-                                // Persist learning after successful injection (without holding mutex)
-                                let mut guard = app.lock();
-                                if let Err(e) = guard.persist() {
-                                    guard.last_error = Some(format!("failed to persist: {}", e));
-                                }
-                            }
-                        }
-                        // P5 FIX: Не возвращаем Ok() сразу, позволяем событию форвардиться
-                        // Конвертация выполнена асинхронно, но событие должно пройти дальше
-                    }
-                    Err(e) => {
-                        warn!("DoubleShift conversion failed: {}", e);
-                        let mut guard = app.lock();
-                        guard.last_error = Some(format!("DoubleShift conversion failed: {}", e));
-                    }
-                }
-            }
-            // P5 FIX: Убрали return Ok() - теперь событие форвардится после DoubleShift
+            state.mark_consumed_releases([key]);
+            trigger_last_word_conversion(
+                &app,
+                layout_controller,
+                virtual_keyboard,
+                state,
+                "DoubleShift",
+            )?;
+            return Ok(false);
         }
     }
 
     if value == 0 {
-        return Ok(());
+        return Ok(true);
+    }
+
+    if let Some((action, consumed_keys)) = hotkeys.action_for_press(key, state.hotkey_modifiers()) {
+        state.mark_consumed_releases(consumed_keys);
+        execute_hotkey_action(
+            &app,
+            action,
+            layout_controller,
+            virtual_keyboard,
+            state,
+            key,
+        )?;
+        return Ok(false);
     }
 
     if state.modifiers.has_blocking_modifier() {
         state.clear_token();
-        return Ok(());
-    }
-
-    // Проверка hotkey для конвертации выделенного текста (Ctrl+Pause)
-    if key == Key::KEY_PAUSE && state.modifiers.ctrl {
-        info!("Ctrl+Pause pressed, triggering selected text conversion");
-        // Clone any needed data from guard before releasing
-        let result = {
-            let mut guard = app.lock();
-            guard.handle_convert_selection()
-        };
-        // Mutex is now released before clipboard operation completes
-        if let Err(e) = result {
-            warn!("Failed to convert selected text: {}", e);
-            let mut guard = app.lock();
-            guard.last_error = Some(format!("Selected text conversion failed: {}", e));
-        }
-        return Ok(());
-    }
-
-    // Проверка hotkey для конвертации последнего слова (Pause без модификаторов)
-    if key == Key::KEY_PAUSE && !state.modifiers.ctrl && !state.modifiers.shift && !state.modifiers.alt && !state.modifiers.meta {
-        info!("Pause pressed, triggering last word conversion");
-        let token = state.token.clone();
-        let token_layout = state.token_layout;
-
-        if token.is_empty() {
-            info!("Pause pressed but no token to convert");
-            return Ok(());
-        }
-
-        let mut guard = app.lock();
-        match guard.handle_convert_last_word(&token, token_layout) {
-            Ok(result) => {
-                if result.replacement != token {
-                    info!("Last word converted: '{}' -> '{}'", token, result.replacement);
-                    // Release the guard before injecting to avoid holding mutex during I/O
-                    drop(guard);
-                    // Inject the replacement: backspace the token + boundary, then type replacement
-                    if let Err(e) = replace_last_token(ReplaceParams {
-                        virtual_keyboard,
-                        layout_controller,
-                        original_token: &token,
-                        boundary: ' ',  // Use space as boundary
-                        replacement: &result.replacement,
-                        target_layout: result.target_layout,
-                        caps_lock: state.modifiers.caps_lock,
-                        suppressor: &state.suppressor,
-                    }) {
-                        warn!("Failed to inject replacement: {}", e);
-                        let mut guard = app.lock();
-                        guard.last_error = Some(format!("Injection failed: {}", e));
-                    } else {
-                        // Persist learning after successful injection (without holding mutex)
-                        let mut guard = app.lock();
-                        if let Err(e) = guard.persist() {
-                            guard.last_error = Some(format!("failed to persist: {}", e));
-                        }
-                    }
-                } else {
-                    info!("No conversion needed for token: '{}'", token);
-                }
-            }
-            Err(e) => {
-                warn!("Failed to convert last word: {}", e);
-                let mut guard = app.lock();
-                guard.last_error = Some(format!("Last word conversion failed: {}", e));
-            }
-        }
-        return Ok(());
+        return Ok(true);
     }
 
     if key == Key::KEY_BACKSPACE {
+        if let Some(feedback) = state.take_recent_false_positive() {
+            let mut guard = app.lock();
+            guard.observe_false_positive_feedback(&feedback.typed_token, &feedback.decision);
+        }
         state.pop_token_char();
-        return Ok(());
+        return Ok(true);
     }
 
     if is_editing_or_navigation_key(key) {
         state.clear_token();
-        return Ok(());
+        return Ok(true);
     }
 
     let token_layout = if state.token.is_empty() {
+        state.capture_window_context();
         sync_layout(layout_controller, &app)?
     } else {
         state.token_layout
@@ -298,7 +220,7 @@ fn handle_event(
         state.modifiers.caps_lock,
     ) else {
         state.clear_token();
-        return Ok(());
+        return Ok(true);
     };
 
     state.token_layout = token_layout;
@@ -317,11 +239,7 @@ fn handle_event(
             let mut guard = app.lock();
             guard.process_token(
                 &token_with_new_char,
-                DecisionContext {
-                    active_layout: state.token_layout,
-                    field_kind: FieldKind::Normal,
-                    ..DecisionContext::default()
-                },
+                state.decision_context(state.token_layout, false),
             )
         };
 
@@ -333,53 +251,39 @@ fn handle_event(
                 .ok_or_else(|| anyhow!("replace decision without replacement payload"))?;
             let target_layout = decision.target_layout.unwrap_or(state.token_layout);
 
-            // Backspace текущего токена и инъекция replacement
-            let backspace_count = state.token.chars().count();
-            for _ in 0..backspace_count {
-                emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
-            }
+            replace_inline_token(
+                virtual_keyboard,
+                layout_controller,
+                &token_with_new_char,
+                &replacement,
+                target_layout,
+                state.modifiers.caps_lock,
+                &state.suppressor,
+            )?;
 
-            layout_controller.switch_to(target_layout)?;
-            thread::sleep(Duration::from_millis(12));
-
-            // Инъекция replacement
-            for ch in replacement.chars() {
-                emit_char(virtual_keyboard, target_layout, ch, state.modifiers.caps_lock)?;
-                state.suppressor.increment_injected();
-                thread::sleep(InjectionSuppressor::injection_delay());
-            }
-
-            // Очищаем токен и добавляем текущий символ после конвертации
-            state.token.clear();
-            state.token.push(ch);
+            // Держим буфер синхронным с уже инжектированным корректным текстом.
+            state.token = replacement.clone();
+            state.token_layout = target_layout;
 
             let mut guard = app.lock();
             guard.active_layout = target_layout;
             guard.last_error = None;
-            if let Err(error) = guard.persist() {
-                guard.last_error = Some(error.to_string());
-            }
+            guard.mark_runtime_dirty();
+            state.remember_auto_correction(token_with_new_char, decision.clone());
 
-            return Ok(());
+            return Ok(false);
         }
     }
 
     if is_boundary(ch) {
         if state.token.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
 
         let token = state.token.clone();
         let decision = {
             let mut guard = app.lock();
-            guard.process_token(
-                &token,
-                DecisionContext {
-                    active_layout: state.token_layout,
-                    field_kind: FieldKind::Normal,
-                    ..DecisionContext::default()
-                },
-            )
+            guard.process_token(&token, state.decision_context(state.token_layout, false))
         };
 
         let should_replace =
@@ -409,17 +313,175 @@ fn handle_event(
                 let mut guard = app.lock();
                 guard.active_layout = target_layout;
                 guard.last_error = None;
-                if let Err(error) = guard.persist() {
-                    guard.last_error = Some(error.to_string());
-                }
+                guard.mark_runtime_dirty();
+                state.remember_auto_correction(token, decision.clone());
             }
         }
 
         state.clear_token();
-        return Ok(());
+        return Ok(true);
     }
 
     state.token.push(ch);
+    Ok(true)
+}
+
+fn execute_hotkey_action(
+    app: &Arc<Mutex<DaemonApp>>,
+    action: crate::hotkeys::HotkeyAction,
+    layout_controller: &mut dyn LayoutController,
+    virtual_keyboard: &mut VirtualDevice,
+    state: &mut RuntimeState,
+    _key: Key,
+) -> Result<()> {
+    match action {
+        crate::hotkeys::HotkeyAction::ConvertLastWord => {
+            trigger_last_word_conversion(app, layout_controller, virtual_keyboard, state, "hotkey")
+        }
+        crate::hotkeys::HotkeyAction::ConvertSelection => {
+            info!("Selection conversion hotkey pressed");
+            let result = {
+                let mut guard = app.lock();
+                prepare_selected_text_conversion(&mut guard)
+            };
+            match result {
+                Ok(Some(conversion)) if conversion.replacement != conversion.original => {
+                    if let Err(error) = replace_selected_text(
+                        virtual_keyboard,
+                        layout_controller,
+                        &conversion.replacement,
+                        conversion.target_layout,
+                        state.modifiers.caps_lock,
+                        &state.suppressor,
+                    ) {
+                        warn!("Failed to inject selected text replacement: {}", error);
+                        let mut guard = app.lock();
+                        guard.last_error =
+                            Some(format!("Selected text injection failed: {}", error));
+                    }
+                }
+                Ok(Some(_)) | Ok(None) => {}
+                Err(error) => {
+                    warn!("Failed to convert selected text: {}", error);
+                    let mut guard = app.lock();
+                    guard.last_error = Some(format!("Selected text conversion failed: {}", error));
+                }
+            }
+            Ok(())
+        }
+        crate::hotkeys::HotkeyAction::ToggleAuto => {
+            let enabled = {
+                let mut guard = app.lock();
+                guard.toggle_auto_switch()
+            };
+            info!("auto-switch toggled via hotkey: {}", enabled);
+            state.clear_token();
+            Ok(())
+        }
+        crate::hotkeys::HotkeyAction::SwitchLayout => {
+            let current_layout = {
+                let guard = app.lock();
+                guard.active_layout
+            };
+            let next_layout = layout_controller
+                .current_layout()
+                .unwrap_or(current_layout)
+                .opposite();
+            layout_controller.switch_to(next_layout)?;
+            let mut guard = app.lock();
+            guard.switch_layout_state(next_layout);
+            guard.last_error = None;
+            state.clear_token();
+            info!("layout switched via hotkey to {}", next_layout.as_code());
+            Ok(())
+        }
+    }
+}
+
+fn trigger_last_word_conversion(
+    app: &Arc<Mutex<DaemonApp>>,
+    layout_controller: &mut dyn LayoutController,
+    virtual_keyboard: &mut VirtualDevice,
+    state: &mut RuntimeState,
+    source: &str,
+) -> Result<()> {
+    info!("{source} triggered last-word conversion");
+    let token = state.token.clone();
+    let token_layout = state.token_layout;
+
+    if token.is_empty() {
+        info!("conversion hotkey pressed but token buffer is empty");
+        return Ok(());
+    }
+
+    let mut guard = app.lock();
+    let context = state.decision_context(token_layout, true);
+    match guard.handle_convert_last_word(&token, context) {
+        Ok(result) => {
+            if result.replacement != token {
+                info!("Converted '{}' -> '{}'", token, result.replacement);
+                drop(guard);
+                if let Err(error) = replace_last_token(ReplaceParams {
+                    virtual_keyboard,
+                    layout_controller,
+                    original_token: &token,
+                    boundary: ' ',
+                    replacement: &result.replacement,
+                    target_layout: result.target_layout,
+                    caps_lock: state.modifiers.caps_lock,
+                    suppressor: &state.suppressor,
+                }) {
+                    warn!("Failed to inject replacement: {}", error);
+                    let mut guard = app.lock();
+                    guard.last_error = Some(format!("Injection failed: {}", error));
+                } else {
+                    let mut guard = app.lock();
+                    guard.observe_manual_correction(
+                        &result.original,
+                        &result.replacement,
+                        result.target_layout,
+                        &result.decision,
+                    );
+                    guard.last_error = None;
+                    state.clear_token();
+                }
+            }
+        }
+        Err(error) => {
+            warn!("Failed to convert last word: {}", error);
+            guard.last_error = Some(format!("Last word conversion failed: {}", error));
+        }
+    }
+
+    Ok(())
+}
+
+fn replace_inline_token(
+    virtual_keyboard: &mut VirtualDevice,
+    layout_controller: &mut dyn LayoutController,
+    original_token: &str,
+    replacement: &str,
+    target_layout: Layout,
+    caps_lock: bool,
+    suppressor: &InjectionSuppressor,
+) -> Result<()> {
+    myswitcher_platform::injection::safe_inject_text(suppressor, replacement, || {
+        for _ in 0..original_token.chars().count() {
+            emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
+        }
+
+        layout_controller.switch_to(target_layout)?;
+        thread::sleep(Duration::from_millis(12));
+
+        for ch in replacement.chars() {
+            emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
+            suppressor.increment_injected();
+            thread::sleep(InjectionSuppressor::injection_delay());
+        }
+
+        Ok(())
+    })?;
+
     Ok(())
 }
 
@@ -476,6 +538,30 @@ fn replace_last_token(params: ReplaceParams<'_>) -> Result<()> {
     Ok(())
 }
 
+fn replace_selected_text(
+    virtual_keyboard: &mut VirtualDevice,
+    layout_controller: &mut dyn LayoutController,
+    replacement: &str,
+    target_layout: Layout,
+    caps_lock: bool,
+    suppressor: &InjectionSuppressor,
+) -> Result<()> {
+    myswitcher_platform::injection::safe_inject_text(suppressor, replacement, || {
+        layout_controller.switch_to(target_layout)?;
+        thread::sleep(Duration::from_millis(12));
+
+        for ch in replacement.chars() {
+            emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
+            suppressor.increment_injected();
+            thread::sleep(InjectionSuppressor::injection_delay());
+        }
+
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
 fn sync_layout(
     layout_controller: &mut dyn LayoutController,
     app: &Arc<Mutex<DaemonApp>>,
@@ -499,23 +585,14 @@ fn sync_layout(
     Ok(current_layout)
 }
 
-fn forward_physical_batch(
-    virtual_keyboard: &mut VirtualDevice,
-    events: &[InputEvent],
-) -> Result<()> {
-    let key_events: Vec<_> = events
-        .iter()
-        .copied()
-        .filter(|event| event.event_type() == EventType::KEY)
-        .collect();
-
-    if key_events.is_empty() {
+fn forward_physical_event(virtual_keyboard: &mut VirtualDevice, event: InputEvent) -> Result<()> {
+    if event.event_type() != EventType::KEY {
         return Ok(());
     }
 
     virtual_keyboard
-        .emit(&key_events)
-        .context("failed to forward physical keyboard batch")
+        .emit(&[event])
+        .context("failed to forward physical keyboard event")
 }
 
 fn discover_keyboard_devices(config: &BackendConfig) -> Result<Vec<InputDevice>> {
@@ -539,6 +616,10 @@ fn discover_keyboard_devices(config: &BackendConfig) -> Result<Vec<InputDevice>>
         let name = device.name().unwrap_or("unknown").to_string();
         let lower_name = name.to_lowercase();
         let lower_path = path_string.to_lowercase();
+
+        if lower_name.contains("myswitcher virtual keyboard") || lower_path.contains("uinput") {
+            continue;
+        }
 
         if !monitored.is_empty()
             && !monitored
@@ -750,12 +831,15 @@ enum ReaderMessage {
 struct RuntimeState {
     token: String,
     token_layout: Layout,
+    token_window: Option<ActiveWindowContext>,
+    consumed_release_keys: Vec<Key>,
     modifiers: ModifierState,
     suppressor: InjectionSuppressor,
     /// Track last shift press time for DoubleShift detection
     last_shift_press: Option<Instant>,
     /// Count consecutive shift presses
     shift_press_count: u8,
+    recent_auto_correction: Option<RecentAutoCorrection>,
 }
 
 impl RuntimeState {
@@ -763,36 +847,119 @@ impl RuntimeState {
         Self {
             token: String::new(),
             token_layout: initial_layout,
+            token_window: None,
+            consumed_release_keys: Vec::new(),
             modifiers: ModifierState::default(),
             suppressor: InjectionSuppressor::new(),
             last_shift_press: None,
             shift_press_count: 0,
+            recent_auto_correction: None,
         }
     }
 
     fn clear_token(&mut self) {
         self.token.clear();
+        self.token_window = None;
     }
 
     fn pop_token_char(&mut self) {
         self.token.pop();
     }
 
+    fn capture_window_context(&mut self) {
+        self.token_window = capture_active_window_context();
+    }
+
+    fn hotkey_modifiers(&self) -> crate::hotkeys::HotkeyModifiers {
+        crate::hotkeys::HotkeyModifiers {
+            ctrl: self.modifiers.ctrl,
+            shift: self.modifiers.shift,
+            alt: self.modifiers.alt,
+            meta: self.modifiers.meta,
+        }
+    }
+
+    fn mark_consumed_releases<I>(&mut self, keys: I)
+    where
+        I: IntoIterator<Item = Key>,
+    {
+        for key in keys {
+            if !self.consumed_release_keys.contains(&key) {
+                self.consumed_release_keys.push(key);
+            }
+        }
+    }
+
+    fn consume_suppressed_release(&mut self, key: Key, value: i32) -> bool {
+        if value != 0 {
+            return false;
+        }
+
+        if let Some(index) = self
+            .consumed_release_keys
+            .iter()
+            .position(|item| *item == key)
+        {
+            self.consumed_release_keys.remove(index);
+            return true;
+        }
+
+        false
+    }
+
+    fn decision_context(&self, active_layout: Layout, manual: bool) -> DecisionContext {
+        DecisionContext {
+            active_layout,
+            previous_token: None,
+            app_name: self
+                .token_window
+                .as_ref()
+                .and_then(|item| item.app_name.clone()),
+            window_class: self
+                .token_window
+                .as_ref()
+                .and_then(|item| item.window_class.clone()),
+            field_kind: self
+                .token_window
+                .as_ref()
+                .map(|item| item.field_kind)
+                .unwrap_or(FieldKind::Normal),
+            manual,
+        }
+    }
+
+    fn remember_auto_correction(&mut self, typed_token: String, decision: Decision) {
+        self.recent_auto_correction = Some(RecentAutoCorrection {
+            typed_token,
+            decision,
+            at: Instant::now(),
+        });
+    }
+
+    fn take_recent_false_positive(&mut self) -> Option<RecentAutoCorrection> {
+        let correction = self.recent_auto_correction.take()?;
+        if correction.at.elapsed() <= Duration::from_secs(2) {
+            Some(correction)
+        } else {
+            None
+        }
+    }
+
     /// Check if this is a DoubleShift gesture (two quick shift presses)
     fn check_double_shift(&mut self, shift_pressed: bool) -> bool {
         if shift_pressed {
             let now = Instant::now();
-            
+
             // Reset if too much time has passed (>500ms)
             if let Some(last_press) = self.last_shift_press {
                 if now.duration_since(last_press).as_millis() > 500 {
                     self.shift_press_count = 0;
                 }
             }
-            
+
             self.shift_press_count = self.shift_press_count.saturating_add(1);
             self.last_shift_press = Some(now);
-            
+
             // DoubleShift detected on second press
             if self.shift_press_count >= 2 {
                 self.shift_press_count = 0;
@@ -803,9 +970,16 @@ impl RuntimeState {
             // Shift released
             self.last_shift_press = None;
         }
-        
+
         false
     }
+}
+
+#[derive(Debug, Clone)]
+struct RecentAutoCorrection {
+    typed_token: String,
+    decision: Decision,
+    at: Instant,
 }
 
 #[derive(Debug, Default)]

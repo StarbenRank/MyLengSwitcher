@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use myswitcher_config::{load_learning, AppConfig, AppPaths};
-use myswitcher_core::{DecisionContext, DecisionEngine, FieldKind, Layout};
+use myswitcher_core::{keyboard, DecisionContext, DecisionEngine, FieldKind, Layout};
 use myswitcher_ipc::{request, ClientRequest};
+use myswitcher_platform::probe_platform;
+use serde_json::json;
 
 #[derive(Debug, Parser)]
 #[command(name = "myswitcher")]
@@ -33,6 +35,7 @@ enum Command {
     Status,
     Stats,
     Reload,
+    Doctor,
     ToggleAuto {
         enabled: bool,
     },
@@ -133,6 +136,19 @@ async fn main() -> Result<()> {
             let response = request(&socket_path, &ClientRequest::ReloadConfig).await?;
             println!("{}", serde_json::to_string_pretty(&response)?);
         }
+        Command::Doctor => {
+            let diagnostics = probe_platform(config.backend.mode, Some(&config.backend));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "portable_mode": paths.portable_mode,
+                    "portable_root": paths.portable_root,
+                    "config_path": config_path,
+                    "socket_path": socket_path,
+                    "platform": diagnostics,
+                }))?
+            );
+        }
         Command::ToggleAuto { enabled } => {
             let response = request(&socket_path, &ClientRequest::SetAutoSwitch { enabled }).await?;
             println!("{}", serde_json::to_string_pretty(&response)?);
@@ -153,10 +169,20 @@ fn convert_local(
     let learning = load_learning(&paths.learning_path)?;
     let engine = DecisionEngine::new(config.engine_config(), config.exception_set(), learning);
 
+    // P2 FIX: Определяем active_layout автоматически на основе токена если не указано явно
+    // Это предотвращает ложную конвертацию когда токен в одной раскладке а layout в другой
+    let active_layout = if keyboard::has_cyrillic(token) && !keyboard::has_latin(token) {
+        Layout::Ru // Чистая кириллица → Russian layout
+    } else if keyboard::has_latin(token) && !keyboard::has_cyrillic(token) {
+        Layout::EnUs // Чистая латиница → English layout
+    } else {
+        layout.into() // Смешанный или явный → используем аргумент
+    };
+
     Ok(engine.decide(
         token,
         &DecisionContext {
-            active_layout: layout.into(),
+            active_layout,
             field_kind: field.into(),
             manual,
             ..DecisionContext::default()

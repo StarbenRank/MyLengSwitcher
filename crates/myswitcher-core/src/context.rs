@@ -1,6 +1,6 @@
 use crate::{
     casing::{self, CasePattern},
-    models::{DecisionContext, FieldKind},
+    models::{DecisionContext, DecisionReason, FieldKind},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,19 @@ pub fn classify_token(token: &str) -> TokenKind {
         return TokenKind::Identifier;
     }
 
+    if token.chars().any(char::is_whitespace) {
+        let has_mixed_word = token
+            .split_whitespace()
+            .filter(|item| !item.is_empty())
+            .any(|item| matches!(casing::detect_pattern(item), CasePattern::Mixed));
+
+        if has_mixed_word {
+            return TokenKind::Mixed;
+        }
+
+        return TokenKind::Natural;
+    }
+
     if matches!(casing::detect_pattern(token), CasePattern::Mixed) {
         return TokenKind::Mixed;
     }
@@ -75,5 +88,16 @@ pub fn technical_penalty(token: &str) -> f32 {
         TokenKind::FilePath => -3.0,
         TokenKind::Url => -3.4,
         TokenKind::Email => -3.4,
+    }
+}
+
+pub fn technical_reason(token: &str) -> DecisionReason {
+    match classify_token(token) {
+        TokenKind::Url => DecisionReason::UrlLike,
+        TokenKind::Email => DecisionReason::EmailLike,
+        TokenKind::FilePath => DecisionReason::FilePathLike,
+        TokenKind::Flag | TokenKind::Identifier => DecisionReason::IdentifierLike,
+        TokenKind::Mixed => DecisionReason::MixedScript,
+        TokenKind::Natural => DecisionReason::TechnicalToken,
     }
 }

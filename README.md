@@ -1,229 +1,129 @@
 # MySwitcher
 
-**Linux-first offline авто-переключатель раскладки клавиатуры (ru_RU/en_US) с production-ready функционалом.**
+Offline Linux keyboard-layout switcher for `ru_RU` / `en_US`, built as a Rust workspace and hardened around real X11/Wayland constraints instead of pretending generic Wayland support exists.
 
-MySwitcher автоматически определяет неверную раскладку при наборе текста и мгновенно конвертирует слова в правильную раскладку. Полностью офлайн, без телеметрии, с минимальной задержкой.
+## What Is Implemented
 
-## Ключевые возможности
+- Hybrid decision engine in `myswitcher-core`
+  - dictionary weight
+  - n-gram score
+  - script heuristics
+  - technical-token / unsafe-context blocking
+  - local learning store
+  - tiny local neural assist layer with bounded feedback storage
+  - explainable decision breakdown in CLI/IPC output
+- Runtime hardening
+  - crash recovery with atomic writes
+  - backend health checks
+  - injection suppression window
+  - bounded local persistence for learning + tiny model
+- Honest Linux backend model
+  - X11 layout control through XKB API with `setxkbmap` fallback
+  - KDE Plasma Wayland path through `org.kde.keyboard` DBus (`qdbus6` / `gdbus`)
+  - Sway / Hyprland command-based degraded layout switching
+  - generic Wayland exposed as degraded/manual-only instead of fake “full support”
+- Portable launch flow
+  - `MySwitcher.desktop` no longer contains machine-specific absolute paths
+  - `run-myswitcher.sh` resolves its own directory and exports `MYSWITCHER_PORTABLE_ROOT`
+  - portable state lives under `.myswitcher-portable/`
+- Diagnostics
+  - `myswitcher doctor`
+  - daemon status includes backend capability matrix
+  - GUI shows support level, clipboard availability, portable/full mode and backend notes
 
-### 🚀 Автономная работа
-- **Полный офлайн-режим** — никаких сетевых запросов, облачных API или телеметрии
-- Все словари, правила и модели хранятся локально
-- Работает без доступа к интернету
+## Support Matrix
 
-### ⌨️ Автоматическое переключение
-- **Авто-конвертация последнего слова** — мгновенное исправление слов в неверной раскладке
-- **Конвертация выделенного текста** — ручное исправление блоков текста по горячей клавише
-- **Умное принятие решений** — защита от ложных срабатываний в коде, терминалах, URL, путях файлов
-- **Самообучение** — запоминание пользовательских исправлений для улучшения точности
+| Environment | Support | Notes |
+| --- | --- | --- |
+| X11 | full | XKB layout query/switch, active-window capability, optional evdev full path |
+| KDE Plasma Wayland + `qdbus6`/`gdbus` | partial | layout awareness/switching works; full automation still needs evdev/uinput |
+| KDE Plasma Wayland + evdev/uinput | full | primary target path for Manjaro/Arch |
+| Sway / Hyprland | partial | compositor-specific layout switching only |
+| Generic Wayland | manual only | no fake global hook claims |
 
-### 🛡️ Надёжность
-- **Crash Recovery** — автосохранение состояния каждые 5 секунд, восстановление после сбоев
-- **Fail-safe режим** — при ошибке бэкенда переключение в ручной режим без потери текста
-- **Safe Injection** — безопасная инъекция исправленного текста через uinput
-- **Защита secure fields** — отключение автоматики в полях паролей и специальных контекстах
+Full details: [runtime-matrix.md](/home/maxpc/Документы/MySwitcher/docs/runtime-matrix.md)
 
-### 🔧 Гибкая настройка
-- **Исключения** — по приложениям, словам, аббревиатурам
-- **Горячие клавиши** — полностью настраиваемые комбинации
-- **Модули исправлений** — типофикс, ёфикация, авто-case
-- **Debug logging** — несколько уровней детализации
-
-### 🐧 Linux-native
-- **udev rules** — безопасный доступ к устройствам ввода без root-прав
-- **systemd user service** — автозапуск при входе в сессию
-- **Desktop GUI** — нативное окно настроек на egui
-- **Tray icon** — статус в системном трее (при поддержке DE)
-- **X11 и Wayland** — адаптивная поддержка через плагины бэкендов
-
-## Быстрый старт
-
-### 1. Сборка
+## Build
 
 ```bash
 cargo build --workspace --release
 ```
 
-### 2. Установка udev rules (требуется для доступа к устройствам ввода)
+## Portable Desktop Mode
 
-```bash
-cd systemd
-sudo ./install-udev.sh
-```
+After the binaries exist, launch by double-clicking [MySwitcher.desktop](/home/maxpc/Документы/MySwitcher/MySwitcher.desktop) or running:
 
-**Важно:** После установки udev rules необходимо выйти и зайти в систему заново (или выполнить `newgrp myswitcher`).
-
-### 3. Запуск GUI
-
-```bash
-cargo run -p myswitcher-gui --release
-```
-
-Или используйте готовый launcher:
 ```bash
 ./run-myswitcher.sh
 ```
 
-### 4. Настройка автозапуска
+The launcher searches for `myswitcher-gui` in:
 
-В GUI:
-1. Нажмите **Install User Service** — для автозапуска daemon при входе
-2. Нажмите **Apply Autostart** — для включения systemd service
-3. Нажмите **Install Menu Launcher** — для добавления в меню приложений
+1. `bin/`
+2. `target/release/`
+3. `target/debug/`
+4. `/usr/bin/`
 
-### 5. Проверка работы
+Portable-mode details: [portable-mode.md](/home/maxpc/Документы/MySwitcher/docs/portable-mode.md)
 
-```bash
-# Проверка статуса сервиса
-systemctl --user status myswitcherd
+## Full Access Installed Mode
 
-# Тест конвертации через CLI
-cargo run -p myswitcher-cli --release -- convert-token ghbdtn
+Portable mode starts the GUI and diagnostics, but full global auto-switching still requires input-device access.
 
-# Демонстрация авто-конвертации
-printf 'ghbdtn world\n' | cargo run -p myswitcher-daemon --release -- --mode stdin-demo
-```
-
-## Горячие клавиши
-
-| Клавиша | Действие |
-|---------|----------|
-| `Ctrl+Shift+Space` | Включить/выключить авто-переключение |
-| `Pause` | Конвертировать последнее слово |
-| `Ctrl+Pause` | Конвертировать выделенный текст |
-| `Alt+Shift` | Переключить раскладку клавиатуры |
-
-Горячие клавиши настраиваются в `assets/default-config.toml` или через GUI.
-
-## Структура проекта
-
-```
-MySwitcher/
-├── crates/
-│   ├── myswitcher-core      # Языковой движок: scoring, heuristics, learning
-│   ├── myswitcher-config    # Загрузка конфигурации, XDG paths
-│   ├── myswitcher-ipc       # UNIX socket протокол для daemon/CLI/GUI
-│   ├── myswitcher-platform  # Абстракция платформы: input capture, injection
-│   ├── myswitcher-daemon    # Основной daemon-сервис
-│   ├── myswitcher-cli       # CLI утилиты для ручного управления
-│   ├── myswitcher-gui       # Desktop GUI на egui
-│   └── myswitcher-console   # Консольный интерфейс
-├── assets/                  # Иконки, desktop entry, конфиг по умолчанию
-├── systemd/                 # systemd service и udev rules
-├── packaging/               # PKGBUILD для Arch Linux
-├── docs/                    # Документация
-└── tests/                   # Integration tests
-```
-
-## Конфигурация
-
-Основной конфиг: `assets/default-config.toml`
-
-```toml
-[general]
-auto_switch = true
-min_auto_len = 3
-correction_threshold = 1.4
-confidence_margin = 1.0
-enable_typo_fix = true
-enable_case_fix = true
-enable_yofication = true
-
-[hotkeys]
-toggle_auto = "Ctrl+Shift+Space"
-convert_last_word = "Pause"
-convert_selection = "Ctrl+Pause"
-switch_layout = "Alt+Shift"
-
-[backend]
-mode = "evdev"
-enable_evdev = true
-enable_x11 = true
-enable_wayland = true
-
-[exceptions]
-words = ["git", "cargo", "sudo"]
-apps = ["steam_app", "gamescope"]
-abbreviations = ["api", "ui", "ux", "ssh", "gpu"]
-```
-
-## Документация
-
-| Документ | Описание |
-|----------|----------|
-| [User Guide](docs/user-guide.md) | Руководство пользователя |
-| [Developer Guide](docs/developer-guide.md) | Руководство разработчика |
-| [Architecture](docs/architecture.md) | Архитектура системы |
-| [Crash Recovery](docs/crash-recovery.md) | Система восстановления после сбоев |
-| [Udev Setup](docs/udev-setup.md) | Настройка udev rules |
-| [Compliance Checklist](docs/compliance-checklist.md) | Статус реализации функций |
-| [Known Limitations](docs/known-limitations.md) | Известные ограничения |
-| [Risk Analysis](docs/risk-analysis.md) | Анализ рисков |
-
-## Упаковка
-
-### Arch Linux / Manjaro
+Install udev rules:
 
 ```bash
-cd packaging/arch
-makepkg -si
+pkexec ./scripts/install-udev-polkit.sh
 ```
 
-Или используйте готовый PKGBUILD из репозитория.
+Then re-login so the `myswitcher` group becomes effective. After that, install/enable the user service from the GUI if desired.
 
-### Ручная установка systemd service
+## CLI
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp systemd/myswitcherd.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now myswitcherd
+# local decision engine
+cargo run -p myswitcher-cli -- convert-token ghbdtn --local
+
+# daemon status + backend diagnostics
+cargo run -p myswitcher-cli -- status
+
+# local environment doctor (works without daemon)
+cargo run -p myswitcher-cli -- doctor
 ```
 
-## Runtime модель
+## Config
 
-MySwitcher использует многоуровневую архитектуру для поддержки различных окружений:
+A sample config is provided at [default-config.toml](/home/maxpc/Документы/MySwitcher/assets/default-config.toml).
 
-1. **evdev + uinput** — универсальный путь с доступом к устройствам ввода (требует udev rules)
-2. **X11 adapter** — работа через X server без привилегий
-3. **Wayland adapter** — compositor-specific поддержка (GNOME, KDE, Sway)
+Runtime files are stored locally only:
 
-Движок принятия решений отделён от транспортного слоя, что обеспечивает надёжную работу в разных окружениях.
+- portable mode: `.myswitcher-portable/{config,data,state}`
+- installed mode: XDG config/data/state directories from `ProjectDirs`
 
-## Требования
+Created files include:
 
-- **ОС:** Linux (Manjaro/Arch Linux, другие дистрибутивы с systemd)
-- **Rust:** 1.78+
-- **DE/WM:** X11 или Wayland (с поддержкой compositor-specific API)
-- **Зависимости:** `pkg-config`, заголовки X11/Wayland (при сборке)
+- `config.toml`
+- `learning.json`
+- `stats.json`
+- `crash_state.json`
+- `tiny_model.json`
+- `ml_feedback.json`
 
-## Безопасность
+## Targeted KDE Wayland Path
 
-- Группа `myswitcher` предоставляет доступ к сырым событиям клавиатуры
-- Не добавляйте непроверенных пользователей в эту группу
-- Приложение не требует root-прав при повседневном использовании
-- Нет передачи данных по сети — полная приватность
+Focused notes for the primary user environment are here: [manjaro-kde-wayland.md](/home/maxpc/Документы/MySwitcher/docs/manjaro-kde-wayland.md)
 
-## Лицензия
+## Verification
 
-MIT License — см. [LICENSE](LICENSE)
+The workspace is expected to pass:
 
-## Статус проекта
+```bash
+cargo check --workspace
+cargo test -p myswitcher-core
+cargo test -p myswitcher-platform
+cargo test -p myswitcher-daemon
+```
 
-**Production-ready** для ежедневного использования на Linux.
+## Important Limitation
 
-✅ Реализовано:
-- Полное офлайн-автопереключение раскладки
-- GUI для настроек и управления сервисом
-- Crash recovery и fail-safe режимы
-- udev rules для безопасного доступа к устройствам
-- systemd integration для автозапуска
-- Self-learning на пользовательских правках
-
-⚠️ Частично реализовано:
-- Wayland поддержка (backend-specific, зависит от композитора)
-- Tray icon (требует поддержки статус-трея в DE)
-
-📋 В планах:
-- Полная паритетность с Caramba Switcher для всех сценариев
-- Расширенная поддержка Wayland через IM-протокол
+Generic Wayland does not expose a universal, trustworthy global key hook. MySwitcher reports that limitation explicitly and falls back to manual/degraded modes instead of simulating support.

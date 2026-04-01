@@ -1,7 +1,8 @@
 //! Clipboard backend module for selected text conversion.
 //!
-//! This module provides a unified interface for clipboard operations across
-//! different Linux clipboard tools (xclip, xsel, wl-clipboard).
+//! The code is intentionally conservative: MySwitcher must start cleanly even on
+//! systems without `wl-copy` / `wl-paste` / `xclip` / `xsel`, and diagnostics
+//! must clearly report that selected-text conversion is unavailable.
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -12,25 +13,25 @@ pub const DEFAULT_SELECTION_TIMEOUT_MS: u64 = 500;
 /// Result type for clipboard operations.
 pub type ClipboardResult<T> = Result<T, ClipboardError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardTarget {
+    Primary,
+    Clipboard,
+}
+
 /// Clipboard backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardBackend {
-    /// xclip backend (X11)
     Xclip,
-    /// xsel backend (X11)
     Xsel,
-    /// wl-clipboard backend (Wayland)
     WlClipboard,
 }
 
 /// Clipboard error types.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardError {
-    /// No clipboard backend is available.
     NotAvailable,
-    /// Operation timed out.
     Timeout,
-    /// Command execution failed.
     CommandFailed(String),
 }
 
@@ -39,7 +40,7 @@ impl std::fmt::Display for ClipboardError {
         match self {
             ClipboardError::NotAvailable => write!(f, "no clipboard backend available"),
             ClipboardError::Timeout => write!(f, "clipboard operation timed out"),
-            ClipboardError::CommandFailed(msg) => write!(f, "clipboard command failed: {}", msg),
+            ClipboardError::CommandFailed(msg) => write!(f, "clipboard command failed: {msg}"),
         }
     }
 }
@@ -47,212 +48,213 @@ impl std::fmt::Display for ClipboardError {
 impl std::error::Error for ClipboardError {}
 
 impl ClipboardBackend {
-    /// Get the selection (primary clipboard) content.
-    ///
-    /// # Arguments
-    /// * `timeout_ms` - Timeout in milliseconds
     pub fn get_selection(self, timeout_ms: u64) -> ClipboardResult<String> {
-        let output = self.run_command(&["-o", "-selection", "primary"], timeout_ms)?;
-        Ok(output)
+        self.read_target(ClipboardTarget::Primary, timeout_ms)
     }
 
-    /// Set the selection (primary clipboard) content.
-    ///
-    /// # Arguments
-    /// * `text` - Text to set
     pub fn set_selection(self, text: &str) -> ClipboardResult<()> {
-        self.run_command_with_input(&["-i", "-selection", "primary"], text)?;
-        Ok(())
+        self.write_target(ClipboardTarget::Primary, text)
     }
 
-    /// Clear the selection.
     pub fn clear_selection(self) -> ClipboardResult<()> {
-        // For xclip/xsel, we can clear by setting empty content
         self.set_selection("")
     }
 
-    /// Get the clipboard (secondary clipboard) content.
-    ///
-    /// # Arguments
-    /// * `timeout_ms` - Timeout in milliseconds
     pub fn get_clipboard(self, timeout_ms: u64) -> ClipboardResult<String> {
-        let output = self.run_command(&["-o", "-selection", "clipboard"], timeout_ms)?;
-        Ok(output)
+        self.read_target(ClipboardTarget::Clipboard, timeout_ms)
     }
 
-    /// Set the clipboard (secondary clipboard) content.
-    ///
-    /// # Arguments
-    /// * `text` - Text to set
     pub fn set_clipboard(self, text: &str) -> ClipboardResult<()> {
-        self.run_command_with_input(&["-i", "-selection", "clipboard"], text)?;
-        Ok(())
+        self.write_target(ClipboardTarget::Clipboard, text)
     }
 
-    /// Run a command with the backend and return output.
-    fn run_command(self, args: &[&str], timeout_ms: u64) -> ClipboardResult<String> {
-        let cmd_name = self.command_name();
-        let mut cmd = Command::new(cmd_name);
-        cmd.args(args);
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+    fn read_target(self, target: ClipboardTarget, timeout_ms: u64) -> ClipboardResult<String> {
+        let (command, args) = self.read_command(target);
+        run_read_command(command, &args, timeout_ms)
+    }
 
-        let mut child = cmd.spawn().map_err(|e| {
-            ClipboardError::CommandFailed(format!("failed to spawn {}: {}", cmd_name, e))
-        })?;
+    fn write_target(self, target: ClipboardTarget, text: &str) -> ClipboardResult<()> {
+        let (command, args) = self.write_command(target);
+        run_write_command(command, &args, text)
+    }
 
-        // Wait for the process with timeout
-        let start = std::time::Instant::now();
-        let timeout = Duration::from_millis(timeout_ms);
-
-        loop {
-            if start.elapsed() > timeout {
-                // Kill the process on timeout
-                let _ = child.kill();
-                let _ = child.wait(); // Wait for cleanup to prevent zombie processes
-                return Err(ClipboardError::Timeout);
+    fn read_command(self, target: ClipboardTarget) -> (&'static str, Vec<&'static str>) {
+        match (self, target) {
+            (ClipboardBackend::Xclip, ClipboardTarget::Primary) => {
+                ("xclip", vec!["-o", "-selection", "primary"])
             }
-
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        let stderr = std::io::read_to_string(child.stderr.take().unwrap())
-                            .unwrap_or_default();
-                        return Err(ClipboardError::CommandFailed(format!(
-                            "{} exited with status {}: {}",
-                            cmd_name, status, stderr
-                        )));
-                    }
-
-                    let output =
-                        std::io::read_to_string(child.stdout.take().unwrap()).map_err(|e| {
-                            ClipboardError::CommandFailed(format!("failed to read output: {}", e))
-                        })?;
-
-                    return Ok(output.trim().to_string());
-                }
-                Ok(None) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => {
-                    return Err(ClipboardError::CommandFailed(format!(
-                        "failed to wait for {}: {}",
-                        cmd_name, e
-                    )));
-                }
+            (ClipboardBackend::Xclip, ClipboardTarget::Clipboard) => {
+                ("xclip", vec!["-o", "-selection", "clipboard"])
+            }
+            (ClipboardBackend::Xsel, ClipboardTarget::Primary) => {
+                ("xsel", vec!["--output", "--primary"])
+            }
+            (ClipboardBackend::Xsel, ClipboardTarget::Clipboard) => {
+                ("xsel", vec!["--output", "--clipboard"])
+            }
+            (ClipboardBackend::WlClipboard, ClipboardTarget::Primary) => {
+                ("wl-paste", vec!["--no-newline", "--primary"])
+            }
+            (ClipboardBackend::WlClipboard, ClipboardTarget::Clipboard) => {
+                ("wl-paste", vec!["--no-newline"])
             }
         }
     }
 
-    /// Run a command with stdin input.
-    fn run_command_with_input(self, args: &[&str], input: &str) -> ClipboardResult<()> {
-        let cmd_name = self.command_name();
-        let mut cmd = Command::new(cmd_name);
-        cmd.args(args);
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| {
-            ClipboardError::CommandFailed(format!("failed to spawn {}: {}", cmd_name, e))
-        })?;
-
-        // Write input to stdin
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            stdin.write_all(input.as_bytes()).map_err(|e| {
-                ClipboardError::CommandFailed(format!("failed to write to stdin: {}", e))
-            })?;
-        }
-
-        // Wait for the process
-        let status = child.wait().map_err(|e| {
-            ClipboardError::CommandFailed(format!("failed to wait for {}: {}", cmd_name, e))
-        })?;
-
-        if !status.success() {
-            let stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap_or_default();
-            return Err(ClipboardError::CommandFailed(format!(
-                "{} exited with status {}: {}",
-                cmd_name, status, stderr
-            )));
-        }
-
-        Ok(())
-    }
-
-    /// Get the command name for this backend.
-    fn command_name(self) -> &'static str {
-        match self {
-            ClipboardBackend::Xclip => "xclip",
-            ClipboardBackend::Xsel => "xsel",
-            ClipboardBackend::WlClipboard => "wl-paste",
+    fn write_command(self, target: ClipboardTarget) -> (&'static str, Vec<&'static str>) {
+        match (self, target) {
+            (ClipboardBackend::Xclip, ClipboardTarget::Primary) => {
+                ("xclip", vec!["-i", "-selection", "primary"])
+            }
+            (ClipboardBackend::Xclip, ClipboardTarget::Clipboard) => {
+                ("xclip", vec!["-i", "-selection", "clipboard"])
+            }
+            (ClipboardBackend::Xsel, ClipboardTarget::Primary) => {
+                ("xsel", vec!["--input", "--primary"])
+            }
+            (ClipboardBackend::Xsel, ClipboardTarget::Clipboard) => {
+                ("xsel", vec!["--input", "--clipboard"])
+            }
+            (ClipboardBackend::WlClipboard, ClipboardTarget::Primary) => {
+                ("wl-copy", vec!["--primary"])
+            }
+            (ClipboardBackend::WlClipboard, ClipboardTarget::Clipboard) => ("wl-copy", vec![]),
         }
     }
 
-    /// Check if this backend is available on the system.
     fn is_available(self) -> bool {
-        Command::new(self.command_name())
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        match self {
+            ClipboardBackend::Xclip => command_exists("xclip"),
+            ClipboardBackend::Xsel => command_exists("xsel"),
+            ClipboardBackend::WlClipboard => {
+                command_exists("wl-copy") && command_exists("wl-paste")
+            }
+        }
     }
 }
 
-/// Get the best available clipboard backend.
-///
-/// Detection order: xclip → xsel → wl-clipboard
-/// Returns None if no backend is available.
 pub fn get_clipboard_backend() -> Option<ClipboardBackend> {
-    // Try xclip first (most common on X11)
     if ClipboardBackend::Xclip.is_available() {
         return Some(ClipboardBackend::Xclip);
     }
-
-    // Try xsel (alternative for X11)
     if ClipboardBackend::Xsel.is_available() {
         return Some(ClipboardBackend::Xsel);
     }
-
-    // Try wl-clipboard (Wayland)
     if ClipboardBackend::WlClipboard.is_available() {
         return Some(ClipboardBackend::WlClipboard);
     }
-
     None
 }
 
-/// Get the current selection content with default timeout.
-///
-/// Returns None if no backend is available or operation fails.
 pub fn get_selection() -> Option<String> {
     let backend = get_clipboard_backend()?;
     backend.get_selection(DEFAULT_SELECTION_TIMEOUT_MS).ok()
 }
 
-/// Set the selection content.
-///
-/// Returns false if no backend is available or operation fails.
 pub fn set_selection(text: &str) -> bool {
-    if let Some(backend) = get_clipboard_backend() {
-        backend.set_selection(text).is_ok()
-    } else {
-        false
+    get_clipboard_backend()
+        .map(|backend| backend.set_selection(text).is_ok())
+        .unwrap_or(false)
+}
+
+pub fn clear_selection() -> bool {
+    get_clipboard_backend()
+        .map(|backend| backend.clear_selection().is_ok())
+        .unwrap_or(false)
+}
+
+fn run_read_command(command: &str, args: &[&str], timeout_ms: u64) -> ClipboardResult<String> {
+    let mut child = Command::new(command)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            ClipboardError::CommandFailed(format!("failed to spawn {command}: {error}"))
+        })?;
+
+    let start = std::time::Instant::now();
+    let timeout = Duration::from_millis(timeout_ms);
+
+    loop {
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ClipboardError::Timeout);
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    let stderr = child
+                        .stderr
+                        .take()
+                        .and_then(|stream| std::io::read_to_string(stream).ok())
+                        .unwrap_or_default();
+                    return Err(ClipboardError::CommandFailed(format!(
+                        "{command} exited with status {status}: {stderr}"
+                    )));
+                }
+
+                let output = child
+                    .stdout
+                    .take()
+                    .and_then(|stream| std::io::read_to_string(stream).ok())
+                    .unwrap_or_default();
+                return Ok(output.trim().to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                return Err(ClipboardError::CommandFailed(format!(
+                    "failed to wait for {command}: {error}"
+                )));
+            }
+        }
     }
 }
 
-/// Clear the selection.
-///
-/// Returns false if no backend is available or operation fails.
-pub fn clear_selection() -> bool {
-    if let Some(backend) = get_clipboard_backend() {
-        backend.clear_selection().is_ok()
-    } else {
-        false
+fn run_write_command(command: &str, args: &[&str], input: &str) -> ClipboardResult<()> {
+    let mut child = Command::new(command)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            ClipboardError::CommandFailed(format!("failed to spawn {command}: {error}"))
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(input.as_bytes()).map_err(|error| {
+            ClipboardError::CommandFailed(format!("failed to write stdin: {error}"))
+        })?;
     }
+
+    let status = child.wait().map_err(|error| {
+        ClipboardError::CommandFailed(format!("failed to wait for {command}: {error}"))
+    })?;
+
+    if !status.success() {
+        let stderr = child
+            .stderr
+            .take()
+            .and_then(|stream| std::io::read_to_string(stream).ok())
+            .unwrap_or_default();
+        return Err(ClipboardError::CommandFailed(format!(
+            "{command} exited with status {status}: {stderr}"
+        )));
+    }
+
+    Ok(())
+}
+
+fn command_exists(name: &str) -> bool {
+    Command::new("sh")
+        .args(["-lc", &format!("command -v {name} >/dev/null 2>&1")])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -260,82 +262,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_clipboard_backend_variants() {
+    fn clipboard_backend_variants_exist() {
         let _xclip = ClipboardBackend::Xclip;
         let _xsel = ClipboardBackend::Xsel;
         let _wl = ClipboardBackend::WlClipboard;
     }
 
     #[test]
-    fn test_clipboard_backend_debug() {
+    fn clipboard_error_display_is_human_readable() {
+        assert_eq!(
+            ClipboardError::NotAvailable.to_string(),
+            "no clipboard backend available"
+        );
+        assert!(ClipboardError::Timeout.to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn xclip_commands_are_correct() {
         let backend = ClipboardBackend::Xclip;
-        let debug_str = format!("{:?}", backend);
-        assert!(debug_str.contains("Xclip"));
+        let (read_cmd, read_args) = backend.read_command(ClipboardTarget::Primary);
+        let (write_cmd, write_args) = backend.write_command(ClipboardTarget::Clipboard);
+        assert_eq!(read_cmd, "xclip");
+        assert_eq!(read_args, vec!["-o", "-selection", "primary"]);
+        assert_eq!(write_cmd, "xclip");
+        assert_eq!(write_args, vec!["-i", "-selection", "clipboard"]);
     }
 
     #[test]
-    fn test_clipboard_backend_clone() {
-        let backend = ClipboardBackend::Xsel;
-        let cloned = backend.clone();
-        assert!(matches!(cloned, ClipboardBackend::Xsel));
-    }
-
-    #[test]
-    fn test_clipboard_backend_copy() {
+    fn wl_clipboard_uses_copy_and_paste_binaries() {
         let backend = ClipboardBackend::WlClipboard;
-        let copied = backend;
-        assert!(matches!(copied, ClipboardBackend::WlClipboard));
-        assert!(matches!(backend, ClipboardBackend::WlClipboard));
+        let (read_cmd, read_args) = backend.read_command(ClipboardTarget::Primary);
+        let (write_cmd, write_args) = backend.write_command(ClipboardTarget::Primary);
+        assert_eq!(read_cmd, "wl-paste");
+        assert_eq!(read_args, vec!["--no-newline", "--primary"]);
+        assert_eq!(write_cmd, "wl-copy");
+        assert_eq!(write_args, vec!["--primary"]);
     }
 
     #[test]
-    fn test_clipboard_error_display() {
-        let err = ClipboardError::NotAvailable;
-        let display_str = format!("{}", err);
-        assert!(display_str.contains("no clipboard backend available"));
-
-        let err = ClipboardError::Timeout;
-        let display_str = format!("{}", err);
-        assert!(display_str.contains("timed out"));
-
-        let err = ClipboardError::CommandFailed("test error".to_string());
-        let display_str = format!("{}", err);
-        assert!(display_str.contains("test error"));
-    }
-
-    #[test]
-    fn test_clipboard_error_is_error() {
-        let err: ClipboardError = ClipboardError::Timeout;
-        let _as_error: &dyn std::error::Error = &err;
-    }
-
-    #[test]
-    fn test_command_name() {
-        assert_eq!(ClipboardBackend::Xclip.command_name(), "xclip");
-        assert_eq!(ClipboardBackend::Xsel.command_name(), "xsel");
-        assert_eq!(ClipboardBackend::WlClipboard.command_name(), "wl-paste");
-    }
-
-    #[test]
-    fn test_default_timeout_constant() {
+    fn default_timeout_is_stable() {
         assert_eq!(DEFAULT_SELECTION_TIMEOUT_MS, 500);
     }
 
     #[test]
-    fn test_get_clipboard_backend_returns_option() {
+    fn backend_detection_returns_known_values() {
         let backend = get_clipboard_backend();
-        match backend {
-            Some(b) => {
-                assert!(matches!(
-                    b,
-                    ClipboardBackend::Xclip
-                        | ClipboardBackend::Xsel
-                        | ClipboardBackend::WlClipboard
-                ));
-            }
-            None => {
-                // No backend available - acceptable in test environment
-            }
-        }
+        assert!(
+            backend.is_none()
+                || matches!(
+                    backend,
+                    Some(
+                        ClipboardBackend::Xclip
+                            | ClipboardBackend::Xsel
+                            | ClipboardBackend::WlClipboard
+                    )
+                )
+        );
     }
 }

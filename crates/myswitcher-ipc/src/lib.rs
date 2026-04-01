@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use myswitcher_core::{Decision, DecisionContext, Layout};
+use myswitcher_platform::PlatformDiagnostics;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -45,6 +46,8 @@ pub struct DaemonStatus {
     pub active_layout: Layout,
     pub backend_name: String,
     pub last_error: Option<String>,
+    pub portable_mode: bool,
+    pub platform: PlatformDiagnostics,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

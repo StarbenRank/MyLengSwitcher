@@ -3,21 +3,30 @@ use std::{env, process::Command};
 use anyhow::{anyhow, Result};
 use myswitcher_core::Layout;
 
+use crate::capabilities::{detect_wayland_flavor, WaylandFlavor};
 use crate::layout::LayoutController;
 
 pub enum WaylandBackend {
+    Kde,
     Sway,
     Hyprland,
     Unsupported,
 }
 
 pub fn detect_wayland_backend() -> WaylandBackend {
-    if env::var_os("SWAYSOCK").is_some() {
-        WaylandBackend::Sway
-    } else if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        WaylandBackend::Hyprland
-    } else {
-        WaylandBackend::Unsupported
+    match detect_wayland_flavor() {
+        Some(WaylandFlavor::Kde) => WaylandBackend::Kde,
+        Some(WaylandFlavor::Sway) => WaylandBackend::Sway,
+        Some(WaylandFlavor::Hyprland) => WaylandBackend::Hyprland,
+        _ => {
+            if env::var_os("SWAYSOCK").is_some() {
+                WaylandBackend::Sway
+            } else if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+                WaylandBackend::Hyprland
+            } else {
+                WaylandBackend::Unsupported
+            }
+        }
     }
 }
 
@@ -36,6 +45,7 @@ impl Default for WaylandLayoutController {
 impl LayoutController for WaylandLayoutController {
     fn backend_name(&self) -> &'static str {
         match self.backend {
+            WaylandBackend::Kde => "kde-wayland-degraded",
             WaylandBackend::Sway => "sway",
             WaylandBackend::Hyprland => "hyprland",
             WaylandBackend::Unsupported => "wayland-unsupported",
@@ -44,7 +54,7 @@ impl LayoutController for WaylandLayoutController {
 
     fn current_layout(&self) -> Result<Layout> {
         Err(anyhow!(
-            "generic Wayland layout query is not implemented; use compositor-specific support"
+            "generic Wayland layout query is not implemented; use compositor-specific support or KDE DBus"
         ))
     }
 
@@ -55,6 +65,11 @@ impl LayoutController for WaylandLayoutController {
         };
 
         let status = match self.backend {
+            WaylandBackend::Kde => {
+                return Err(anyhow!(
+                    "KDE Wayland should use the dedicated KDE DBus controller instead of generic Wayland commands"
+                ))
+            }
             WaylandBackend::Sway => Command::new("swaymsg")
                 .args(["input", "type:keyboard", "xkb_switch_layout", index])
                 .status()?,

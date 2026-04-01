@@ -72,7 +72,8 @@ pub struct CrashState {
     pub active_layout: Layout,
     /// Whether automatic switching was enabled.
     pub auto_switch_enabled: bool,
-    /// The current token being processed (if any).
+    /// Token currently being assembled when the snapshot was taken.
+    #[serde(default)]
     pub current_token: String,
     /// The name of the active backend.
     pub backend_name: String,

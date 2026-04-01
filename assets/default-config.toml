@@ -8,24 +8,66 @@ enable_case_fix = true
 enable_yofication = true
 allow_manual_in_terminal = true
 
-[hotkeys]
-toggle_auto = "Ctrl+Shift+Space"
-convert_last_word = "Pause"
-convert_selection = "Ctrl+Pause"
-switch_layout = "Alt+Shift"
+[engine]
+# Optional overrides for the values above.
+min_auto_len = 3
+correction_threshold = 1.4
+confidence_margin = 1.0
+enable_typo_fix = true
+enable_case_fix = true
+enable_yofication = true
 
 [backend]
 mode = "evdev"
 enable_evdev = true
 enable_x11 = true
 enable_wayland = true
+wayland_method = "auto"
+x11_method = "auto"
+kde_dbus_service = "org.kde.keyboard"
 monitored_devices = []
 excluded_window_classes = ["steam_app", "gamescope", "virt-manager"]
 
+[x11]
+prefer_xkb = true
+query_active_window = true
+
+[wayland]
+prefer_kde_dbus = true
+prefer_sway_ipc = true
+prefer_hyprland_ipc = true
+allow_generic_manual_mode = true
+
+[hotkeys]
+toggle_auto = "Ctrl+Shift+Space"
+convert_last_word = "DoubleShift"
+convert_selection = "Ctrl+Pause"
+switch_layout = "Alt+Shift"
+
 [exceptions]
-words = ["git", "cargo", "sudo"]
+words = ["git", "cargo", "sudo", "ssh"]
 apps = ["steam_app", "gamescope"]
-abbreviations = ["api", "ui", "ux", "ssh", "gpu"]
+abbreviations = ["api", "ui", "url"]
+
+[learning]
+enabled = true
+max_entries = 2048
+observe_manual_corrections = true
+
+[privacy]
+offline_only = true
+telemetry_enabled = false
+
+[tiny_nn]
+enabled = true
+mode = "assist"
+max_samples = 512
+train_on_manual_corrections = true
+train_on_false_positive_reverts = true
+confidence_weight = 0.35
+min_samples_before_influence = 6
+background_training_interval_ms = 30000
+learning_rate = 0.08
 
 [debug]
 level = "info"

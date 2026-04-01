@@ -7,6 +7,7 @@
 pub mod app;
 pub mod crash_recovery;
 pub mod health;
+pub mod hotkeys;
 pub mod interactive;
 pub mod selected_text;
 pub mod stats;

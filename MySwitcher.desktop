@@ -2,11 +2,10 @@
 Type=Application
 Version=1.0
 Name=MySwitcher
-Comment=Launch MySwitcher from this project folder
-Exec=/home/maxpc/Документы/MySwitcher/run-myswitcher.sh
-TryExec=/home/maxpc/Документы/MySwitcher/run-myswitcher.sh
-Path=/home/maxpc/Документы/MySwitcher
-Icon=/home/maxpc/Документы/MySwitcher/assets/icon.svg
+Comment=Launch MySwitcher in portable desktop mode
+Exec=sh -c 'exec "$(dirname "$1")/run-myswitcher.sh"' sh %k
+TryExec=sh
+Icon=preferences-desktop-keyboard
 Terminal=false
 StartupNotify=true
 Categories=Utility;

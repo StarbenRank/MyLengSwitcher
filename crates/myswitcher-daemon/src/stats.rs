@@ -55,11 +55,17 @@ impl DaemonStats {
             DecisionAction::Keep => {}
         }
 
-        if decision
-            .reasons
-            .iter()
-            .any(|reason| matches!(reason, DecisionReason::TechnicalToken))
-        {
+        if decision.reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                DecisionReason::TechnicalToken
+                    | DecisionReason::UrlLike
+                    | DecisionReason::EmailLike
+                    | DecisionReason::FilePathLike
+                    | DecisionReason::IdentifierLike
+                    | DecisionReason::MixedScript
+            )
+        }) {
             self.skipped_technical = self.skipped_technical.saturating_add(1);
         }
     }

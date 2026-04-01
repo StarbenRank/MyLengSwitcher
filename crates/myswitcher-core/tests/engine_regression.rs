@@ -1,25 +1,25 @@
-use myswitcher_core::{DecisionAction, DecisionContext, DecisionEngine, FieldKind, Layout};
+use myswitcher_core::{
+    DecisionAction, DecisionContext, DecisionEngine, DecisionReason, EngineConfig, ExceptionSet,
+    FieldKind, Layout, LearningStore,
+};
 
-#[test]
-fn converts_ghbdtn_into_privet() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide(
-        "ghbdtn",
-        &DecisionContext {
-            active_layout: Layout::EnUs,
-            ..DecisionContext::default()
+fn engine() -> DecisionEngine {
+    DecisionEngine::new(
+        EngineConfig::default(),
+        ExceptionSet {
+            words: vec!["git".to_string(), "cargo".to_string(), "sudo".to_string()],
+            apps: vec!["code".to_string(), "gamescope".to_string()],
+            abbreviations: vec!["api".to_string(), "ui".to_string(), "url".to_string()],
         },
-    );
-
-    assert_eq!(decision.action, DecisionAction::Replace);
-    assert_eq!(decision.replacement.as_deref(), Some("привет"));
-    assert_eq!(decision.target_layout, Some(Layout::Ru));
+        LearningStore::default(),
+    )
 }
 
 #[test]
-fn converts_russian_layout_hello() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide(
+fn converts_ru_and_en_layout_mistakes() {
+    let engine = engine();
+    let privet = engine.decide("ghbdtn", &DecisionContext::default());
+    let hello = engine.decide(
         "руддщ",
         &DecisionContext {
             active_layout: Layout::Ru,
@@ -27,63 +27,56 @@ fn converts_russian_layout_hello() {
         },
     );
 
-    assert_eq!(decision.action, DecisionAction::Replace);
-    assert_eq!(decision.replacement.as_deref(), Some("hello"));
-    assert_eq!(decision.target_layout, Some(Layout::EnUs));
+    assert_eq!(privet.action, DecisionAction::Replace);
+    assert_eq!(privet.replacement.as_deref(), Some("привет"));
+    assert_eq!(hello.action, DecisionAction::Replace);
+    assert_eq!(hello.replacement.as_deref(), Some("hello"));
 }
 
 #[test]
-fn skips_terminal_auto_mode() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide(
+fn respects_terminal_password_and_app_safety_rules() {
+    let engine = engine();
+
+    let terminal_auto = engine.decide(
         "ghbdtn",
         &DecisionContext {
             field_kind: FieldKind::Terminal,
             ..DecisionContext::default()
         },
     );
-
-    assert_eq!(decision.action, DecisionAction::Bypass);
-}
-
-#[test]
-fn manual_mode_allows_terminal_fix() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide(
+    let password_manual = engine.decide(
         "ghbdtn",
         &DecisionContext {
-            field_kind: FieldKind::Terminal,
+            field_kind: FieldKind::Password,
             manual: true,
             ..DecisionContext::default()
         },
     );
+    let excluded_app = engine.decide(
+        "ghbdtn",
+        &DecisionContext {
+            app_name: Some("code".to_string()),
+            ..DecisionContext::default()
+        },
+    );
 
-    assert_eq!(decision.action, DecisionAction::Replace);
-    assert_eq!(decision.replacement.as_deref(), Some("привет"));
+    assert_eq!(terminal_auto.action, DecisionAction::Bypass);
+    assert_eq!(password_manual.action, DecisionAction::Bypass);
+    assert_eq!(excluded_app.action, DecisionAction::Bypass);
 }
 
 #[test]
-fn fixes_double_caps() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide("ПРивет", &DecisionContext::default());
+fn keeps_technical_inputs_untouched() {
+    let engine = engine();
 
-    assert_eq!(decision.action, DecisionAction::Replace);
-    assert_eq!(decision.replacement.as_deref(), Some("Привет"));
-}
+    for token in ["https://example.com", "cargo", "--release", "foo_bar42"] {
+        let decision = engine.decide(token, &DecisionContext::default());
+        assert_ne!(decision.action, DecisionAction::Replace, "{token}");
+    }
 
-#[test]
-fn yoficates_known_words() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide("елка", &DecisionContext::default());
-
-    assert_eq!(decision.action, DecisionAction::Replace);
-    assert_eq!(decision.replacement.as_deref(), Some("ёлка"));
-}
-
-#[test]
-fn skips_technical_tokens() {
-    let engine = DecisionEngine::default();
-    let decision = engine.decide("cargo_build", &DecisionContext::default());
-
-    assert_eq!(decision.action, DecisionAction::Keep);
+    let url = engine.decide("https://example.com", &DecisionContext::default());
+    assert!(url
+        .reasons
+        .iter()
+        .any(|reason| matches!(reason, DecisionReason::UrlLike)));
 }

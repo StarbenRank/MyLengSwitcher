@@ -1,6 +1,8 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{context, keyboard, learning::LearningStore, lexicon, models::Layout};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ScoreBreakdown {
     pub total: f32,
     pub lexicon: f32,
@@ -9,6 +11,31 @@ pub struct ScoreBreakdown {
     pub learning: f32,
     pub length: f32,
     pub penalties: f32,
+    #[serde(default)]
+    pub tiny_nn: f32,
+}
+
+impl Default for ScoreBreakdown {
+    fn default() -> Self {
+        Self {
+            total: 0.0,
+            lexicon: 0.0,
+            ngram: 0.0,
+            script: 0.0,
+            learning: 0.0,
+            length: 0.0,
+            penalties: 0.0,
+            tiny_nn: 0.0,
+        }
+    }
+}
+
+impl ScoreBreakdown {
+    pub fn with_tiny_nn(mut self, delta: f32) -> Self {
+        self.tiny_nn = delta;
+        self.total += delta;
+        self
+    }
 }
 
 /// Check if token becomes mostly Cyrillic when mapped to Russian layout.
@@ -19,14 +46,14 @@ fn mapped_cyrillic_ratio(token: &str, layout: Layout) -> f32 {
         if total_alpha == 0 {
             return 0.0;
         }
-        
+
         let cyrillic_count = token
             .chars()
             .filter(|ch| ch.is_ascii_alphabetic())
             .map(|ch| keyboard::map_char(ch, Layout::Ru))
             .filter(|ch| matches!(ch, 'А'..='Я' | 'а'..='я' | 'Ё' | 'ё'))
             .count();
-        
+
         cyrillic_count as f32 / total_alpha as f32
     } else {
         0.0
@@ -40,7 +67,7 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
     let script_score = keyboard::script_match_bonus(token, layout);
     let learning_score = learning.boost_for(token, layout);
     let length_score = (alpha_len.min(12) as f32) * 0.12;
-    
+
     // P2 FIX: Bonus for long tokens that become mostly Cyrillic when mapped to Russian
     // This helps detect phrases typed in wrong layout (e.g., "zcvjnhfybvt" → "ясмотрюаниме")
     let mapped_cyrillic_bonus = if alpha_len >= 6 && layout == Layout::Ru {
@@ -55,7 +82,7 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
     } else {
         0.0
     };
-    
+
     let penalty = context::technical_penalty(token)
         + if alpha_len < 2 { -0.9 } else { 0.0 }
         + if token
@@ -67,8 +94,12 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
             0.0
         };
 
-    let total =
-        lexicon_score * 1.3 + ngram_score + script_score + learning_score + length_score + penalty
+    let total = lexicon_score * 1.3
+        + ngram_score
+        + script_score
+        + learning_score
+        + length_score
+        + penalty
         + mapped_cyrillic_bonus;
 
     ScoreBreakdown {
@@ -79,5 +110,6 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
         learning: learning_score,
         length: length_score,
         penalties: penalty,
+        tiny_nn: 0.0,
     }
 }

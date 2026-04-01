@@ -3,10 +3,19 @@
 //! This module provides functionality to convert selected text using
 //! clipboard backend and the decision engine.
 
-use myswitcher_core::{DecisionContext, FieldKind};
-use myswitcher_platform::{ClipboardResult, DEFAULT_SELECTION_TIMEOUT_MS};
+use myswitcher_core::{DecisionContext, FieldKind, Layout};
+use myswitcher_platform::{
+    capture_active_window_context, ClipboardError, ClipboardResult, DEFAULT_SELECTION_TIMEOUT_MS,
+};
 
 use crate::app::DaemonApp;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTextConversion {
+    pub original: String,
+    pub replacement: String,
+    pub target_layout: Layout,
+}
 
 /// Convert selected text using auto-detected clipboard backend.
 ///
@@ -24,67 +33,80 @@ use crate::app::DaemonApp;
 /// * `Ok(String)` - The converted text
 /// * `Err(ClipboardError)` - If no backend available or operation failed
 pub fn convert_selected_text_auto(app: &mut DaemonApp) -> ClipboardResult<String> {
-    // Try to get available backend
-    let backend = myswitcher_platform::get_clipboard_backend()
-        .ok_or(myswitcher_platform::ClipboardError::NotAvailable)?;
+    Ok(prepare_selected_text_conversion(app)?
+        .map(|conversion| conversion.replacement)
+        .unwrap_or_default())
+}
 
-    // Get selection with timeout
+pub fn prepare_selected_text_conversion(
+    app: &mut DaemonApp,
+) -> ClipboardResult<Option<SelectedTextConversion>> {
+    let backend =
+        myswitcher_platform::get_clipboard_backend().ok_or(ClipboardError::NotAvailable)?;
     let selection = backend.get_selection(DEFAULT_SELECTION_TIMEOUT_MS)?;
 
-    if selection.is_empty() {
-        return Ok(String::new());
+    if selection.trim().is_empty() {
+        return Ok(None);
     }
 
-    // Process the selection through the decision engine
+    let active_window = capture_active_window_context();
     let decision = app.process_token(
         &selection,
         DecisionContext {
             active_layout: app.active_layout,
-            field_kind: FieldKind::Normal,
+            previous_token: None,
+            app_name: active_window
+                .as_ref()
+                .and_then(|item| item.app_name.clone()),
+            window_class: active_window
+                .as_ref()
+                .and_then(|item| item.window_class.clone()),
+            field_kind: active_window
+                .as_ref()
+                .map(|item| item.field_kind)
+                .unwrap_or(FieldKind::Normal),
             manual: true,
-            ..DecisionContext::default()
         },
     );
 
-    let converted = decision
+    let replacement = decision
         .replacement
         .clone()
         .unwrap_or_else(|| selection.clone());
+    let target_layout = decision.target_layout.unwrap_or(app.active_layout);
 
-    // Update learning store
-    if let Some(replacement) = decision.replacement.as_deref() {
-        if replacement != selection {
-            let target_layout = decision.target_layout.unwrap_or(app.active_layout);
-            app.engine.observe_user_choice(
-                &selection.to_lowercase(),
-                &replacement.to_lowercase(),
-                target_layout,
-            );
-        }
+    if replacement != selection {
+        let _ = backend.set_selection(&replacement);
+        let _ = backend.set_clipboard(&replacement);
+        app.observe_manual_correction(&selection, &replacement, target_layout, &decision);
     }
 
-    // Update statistics
     app.stats.record_selected_text_conversion();
+    app.mark_runtime_dirty();
 
-    // Persist changes
-    if let Err(e) = app.persist() {
-        app.last_error = Some(format!("failed to persist: {}", e));
-    }
-
-    Ok(converted)
+    Ok(Some(SelectedTextConversion {
+        original: selection,
+        replacement,
+        target_layout,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkeys::HotkeyBindings;
     use crate::stats::DaemonStats;
     use myswitcher_config::{AppConfig, AppPaths};
     use myswitcher_core::{EngineConfig, ExceptionSet, Layout, LearningStore};
     use std::path::PathBuf;
 
+    #[allow(dead_code)]
     fn create_test_app() -> DaemonApp {
         let config = AppConfig::default();
+        let hotkeys = HotkeyBindings::from_config(&config.hotkeys).unwrap();
         let paths = AppPaths {
+            portable_mode: false,
+            portable_root: None,
             config_dir: PathBuf::from("/tmp/myswitcher_test"),
             data_dir: PathBuf::from("/tmp/myswitcher_test"),
             state_dir: PathBuf::from("/tmp/myswitcher_test"),
@@ -93,6 +115,9 @@ mod tests {
             config_path: PathBuf::from("/tmp/myswitcher_test/config.toml"),
             learning_path: PathBuf::from("/tmp/myswitcher_test/learning.json"),
             stats_path: PathBuf::from("/tmp/myswitcher_test/stats.json"),
+            ml_model_path: PathBuf::from("/tmp/myswitcher_test/tiny_model.json"),
+            ml_feedback_path: PathBuf::from("/tmp/myswitcher_test/ml_feedback.json"),
+            crash_state_path: PathBuf::from("/tmp/myswitcher_test/crash_state.json"),
         };
 
         DaemonApp {
@@ -109,6 +134,9 @@ mod tests {
             active_layout: Layout::EnUs,
             backend_name: "test".to_string(),
             last_error: None,
+            hotkeys,
+            runtime_dirty: false,
+            config_dirty: false,
         }
     }
 
@@ -116,5 +144,11 @@ mod tests {
     fn test_convert_selected_text_auto_signature() {
         // Verify function signature exists
         let _fn_ptr: fn(&mut DaemonApp) -> ClipboardResult<String> = convert_selected_text_auto;
+    }
+
+    #[test]
+    fn test_prepare_selected_text_conversion_signature() {
+        let _fn_ptr: fn(&mut DaemonApp) -> ClipboardResult<Option<SelectedTextConversion>> =
+            prepare_selected_text_conversion;
     }
 }

@@ -13,6 +13,7 @@ tokio.workspace = true
 myswitcher-config = { path = "../myswitcher-config" }
 myswitcher-core = { path = "../myswitcher-core" }
 myswitcher-ipc = { path = "../myswitcher-ipc" }
+myswitcher-platform = { path = "../myswitcher-platform" }
 
 [[bin]]
 name = "myswitcher"

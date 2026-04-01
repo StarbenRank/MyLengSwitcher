@@ -135,8 +135,8 @@ async fn main() -> Result<()> {
             };
             print!("{corrected}");
             {
-                let app = app.lock();
-                app.persist()?;
+                let mut app = app.lock();
+                app.flush_dirty()?;
             }
             server.abort();
             let _ = std::fs::remove_file(&socket_path);
@@ -164,15 +164,37 @@ async fn main() -> Result<()> {
     let save_handle = tokio::spawn({
         let crash_save_manager = Arc::clone(&crash_save_manager);
         let crash_save_app = Arc::clone(&crash_save_app);
+        let training_interval = {
+            let app = crash_save_app.lock();
+            Duration::from_millis(app.config.tiny_nn.background_training_interval_ms.max(1000))
+        };
         async move {
             let mut interval = time::interval(CRASH_SAVE_INTERVAL);
+            let mut training = time::interval(training_interval);
             tokio::pin!(stop_rx);
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        let app = crash_save_app.lock();
+                        let mut app = crash_save_app.lock();
                         if let Err(error) = app.save_crash_state(&crash_save_manager) {
                             error!("failed to save crash state: {error:#}");
+                        }
+                        if let Err(error) = app.flush_dirty() {
+                            error!("failed to flush daemon state: {error:#}");
+                            app.last_error = Some(error.to_string());
+                        }
+                    }
+                    _ = training.tick() => {
+                        let mut app = crash_save_app.lock();
+                        let trained = app.engine.train_pending_feedback();
+                        if trained > 0 {
+                            app.mark_runtime_dirty();
+                            if let Err(error) = app.flush_dirty() {
+                                error!("failed to persist tiny model after training: {error:#}");
+                                app.last_error = Some(error.to_string());
+                            } else {
+                                info!("applied {trained} pending tiny-model feedback samples");
+                            }
                         }
                     }
                     _ = &mut stop_rx => {
@@ -206,8 +228,8 @@ async fn main() -> Result<()> {
 
     // Save final state before clearing crash state
     {
-        let app = app.lock();
-        if let Err(error) = app.persist() {
+        let mut app = app.lock();
+        if let Err(error) = app.flush_dirty() {
             error!("failed to persist state on shutdown: {error:#}");
         }
         // Clear crash state on graceful shutdown

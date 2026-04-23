@@ -20,6 +20,8 @@
 | Generic Wayland | `wayland-generic` | manual only | GUI/CLI/portable mode, local diagnostics | no trustworthy global hook without compositor/plugin integration |
 | Headless / no GUI session | `stdin-demo` / `evdev/headless` | partial | CLI/demo/testing | not a desktop auto-switch scenario |
 
+When `backend.mode = "evdev"` but full device access is missing, MySwitcher now auto-falls back to a layout-only backend (`degraded/*`) instead of aborting daemon startup.
+
 ## Clipboard / Selected Text
 
 - Selected-text conversion is available only when one of these backends exists: `xclip`, `xsel`, or `wl-copy` + `wl-paste`.

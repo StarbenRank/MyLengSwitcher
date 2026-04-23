@@ -77,6 +77,10 @@ impl AppConfig {
                 .engine
                 .enable_yofication
                 .unwrap_or(self.general.enable_yofication),
+            allow_manual_in_terminal: self
+                .engine
+                .allow_manual_in_terminal
+                .unwrap_or(self.general.allow_manual_in_terminal),
             tiny_nn: self.tiny_nn.clone(),
         }
     }
@@ -100,9 +104,36 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let wayland_method = self.backend.wayland_method.trim().to_ascii_lowercase();
+        let x11_method = self.backend.x11_method.trim().to_ascii_lowercase();
+        let tiny_mode = self.tiny_nn.mode.trim().to_ascii_lowercase();
+
+        if let Some(value) = self.engine.min_auto_len {
+            anyhow::ensure!(value > 0, "engine.min_auto_len must be > 0");
+        }
+        if let Some(value) = self.engine.correction_threshold {
+            anyhow::ensure!(value > 0.0, "engine.correction_threshold must be > 0");
+            anyhow::ensure!(
+                value.is_finite(),
+                "engine.correction_threshold must be finite"
+            );
+        }
+        if let Some(value) = self.engine.confidence_margin {
+            anyhow::ensure!(value >= 0.0, "engine.confidence_margin must be >= 0");
+            anyhow::ensure!(value.is_finite(), "engine.confidence_margin must be finite");
+        }
+
         anyhow::ensure!(
             self.general.min_auto_len > 0,
             "general.min_auto_len must be > 0"
+        );
+        anyhow::ensure!(
+            self.general.correction_threshold > 0.0,
+            "general.correction_threshold must be > 0"
+        );
+        anyhow::ensure!(
+            self.general.confidence_margin >= 0.0,
+            "general.confidence_margin must be >= 0"
         );
         anyhow::ensure!(
             self.general.correction_threshold.is_finite(),
@@ -117,13 +148,59 @@ impl AppConfig {
             "tiny_nn.max_samples must be > 0"
         );
         anyhow::ensure!(
+            self.tiny_nn.confidence_weight.is_finite(),
+            "tiny_nn.confidence_weight must be finite"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.tiny_nn.confidence_weight),
+            "tiny_nn.confidence_weight must be between 0.0 and 1.0"
+        );
+        anyhow::ensure!(
+            self.tiny_nn.learning_rate.is_finite() && self.tiny_nn.learning_rate > 0.0,
+            "tiny_nn.learning_rate must be a positive finite number"
+        );
+        anyhow::ensure!(
+            self.tiny_nn.background_training_interval_ms > 0,
+            "tiny_nn.background_training_interval_ms must be > 0"
+        );
+        anyhow::ensure!(
             self.tiny_nn.min_samples_before_influence <= self.tiny_nn.max_samples,
             "tiny_nn.min_samples_before_influence must not exceed tiny_nn.max_samples"
+        );
+        anyhow::ensure!(
+            matches!(tiny_mode.as_str(), "assist"),
+            "tiny_nn.mode supports only \"assist\""
+        );
+        anyhow::ensure!(
+            matches!(
+                wayland_method.as_str(),
+                "auto"
+                    | "kde-dbus"
+                    | "kde_dbus"
+                    | "sway-ipc"
+                    | "sway_ipc"
+                    | "hyprland-ipc"
+                    | "hyprland_ipc"
+                    | "evdev"
+            ),
+            "backend.wayland_method must be one of: auto, kde-dbus, sway-ipc, hyprland-ipc, evdev"
+        );
+        anyhow::ensure!(
+            matches!(x11_method.as_str(), "auto" | "xkb" | "xrecord"),
+            "backend.x11_method must be one of: auto, xkb, xrecord"
         );
         anyhow::ensure!(
             self.backend.kde_dbus_service.is_empty()
                 || self.backend.kde_dbus_service.starts_with("org.kde."),
             "backend.kde_dbus_service must point to KDE keyboard DBus service"
+        );
+        anyhow::ensure!(
+            self.privacy.offline_only,
+            "privacy.offline_only must stay true for this offline-only application"
+        );
+        anyhow::ensure!(
+            !self.privacy.telemetry_enabled,
+            "privacy.telemetry_enabled must be false; telemetry is not supported"
         );
         Ok(())
     }
@@ -150,6 +227,7 @@ pub struct EngineSection {
     pub enable_typo_fix: Option<bool>,
     pub enable_case_fix: Option<bool>,
     pub enable_yofication: Option<bool>,
+    pub allow_manual_in_terminal: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -524,5 +602,19 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn validate_rejects_invalid_engine_override_threshold() {
+        let mut config = AppConfig::default();
+        config.engine.correction_threshold = Some(0.0);
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_telemetry_enablement() {
+        let mut config = AppConfig::default();
+        config.privacy.telemetry_enabled = true;
+        assert!(config.validate().is_err());
     }
 }

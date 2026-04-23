@@ -24,6 +24,7 @@ This is the primary target environment for the current implementation.
 - KDE layout diagnostics work
 - backend capability state is visible in GUI/CLI
 - no crash on missing clipboard tools or missing `/dev/uinput`
+- if full-access devices are missing, daemon auto-falls back to `degraded/kde-dbus` layout-only mode
 
 ### Full Access Installed Mode
 
@@ -31,7 +32,7 @@ Recommended flow:
 
 1. Launch `MySwitcher.desktop`
 2. Open `Settings -> Full Access Setup`
-3. Click `Enable full access path`
+3. Click `One-click full access setup`
 4. Re-login if prompted
 5. Keep `Autostart` enabled if you want `myswitcherd.service` to start with the session
 
@@ -41,7 +42,7 @@ The same setup can be executed manually with:
 pkexec ./scripts/install-udev-polkit.sh --full-access
 ```
 
-That path installs udev rules, ensures the account is in group `myswitcher`, installs clipboard tools for selected-text conversion, and prepares the user service path.
+That path installs udev rules, configures/loads `uinput`, ensures the account is in group `myswitcher`, switches backend mode to `evdev`, installs clipboard tools for selected-text conversion when possible, and prepares the user service path.
 
 That enables `evdev/kde-dbus` full mode:
 

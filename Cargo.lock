@@ -2618,6 +2618,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "myswitcher-tests"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "myswitcher-config",
+ "myswitcher-core",
+ "myswitcher-daemon",
+ "myswitcher-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "naga"
 version = "24.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

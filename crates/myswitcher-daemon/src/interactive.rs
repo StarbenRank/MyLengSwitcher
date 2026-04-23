@@ -15,8 +15,8 @@ use evdev::{
 use myswitcher_config::{BackendConfig, BackendMode};
 use myswitcher_core::{Decision, DecisionAction, DecisionContext, FieldKind, Layout};
 use myswitcher_platform::{
-    capture_active_window_context, create_layout_controller, is_boundary, ActiveWindowContext,
-    InjectionSuppressor, LayoutController,
+    capture_active_window_context, create_layout_controller, detect_session_type, is_boundary,
+    ActiveWindowContext, InjectionSuppressor, LayoutController, SessionType,
 };
 use parking_lot::Mutex;
 use tracing::{error, info, warn};
@@ -30,14 +30,47 @@ pub fn spawn_backend_thread(
     preferred_mode: BackendMode,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
-    let mut devices = discover_keyboard_devices(&app.lock().config.backend)?;
-    let mut layout_controller = create_layout_controller(preferred_mode);
+    match preferred_mode {
+        BackendMode::Evdev => {
+            let stop_for_evdev = stop.clone();
+            spawn_evdev_backend_thread(app.clone(), preferred_mode, stop_for_evdev).or_else(
+                |error| {
+                    let backend_config = { app.lock().config.backend.clone() };
+                    let session = detect_session_type();
+                    let Some(fallback_mode) = evdev_degraded_mode(&backend_config, session) else {
+                        return Err(error);
+                    };
+
+                    warn!(
+                        "evdev full-access backend unavailable: {error:#}; falling back to {fallback_mode:?} layout-only degraded mode"
+                    );
+                    spawn_layout_only_backend_thread(app, fallback_mode, stop, true)
+                },
+            )
+        }
+        BackendMode::X11 | BackendMode::Wayland => {
+            spawn_layout_only_backend_thread(app, preferred_mode, stop, false)
+        }
+        BackendMode::StdinDemo => {
+            bail!("stdin-demo backend is handled directly by the daemon main loop")
+        }
+    }
+}
+
+fn spawn_evdev_backend_thread(
+    app: Arc<Mutex<DaemonApp>>,
+    preferred_mode: BackendMode,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let backend_config = { app.lock().config.backend.clone() };
+    let mut devices = discover_keyboard_devices(&backend_config)?;
+    let mut layout_controller = create_layout_controller(preferred_mode, Some(&backend_config));
     let backend_name = format!("evdev/{}", layout_controller.backend_name());
     let current_layout = layout_controller.current_layout().unwrap_or(Layout::EnUs);
     let virtual_keyboard = build_virtual_keyboard(&devices)?;
 
-    // Create health tracker with default settings
-    let health = BackendHealth::new(3, 5000); // 3 failures, 5 second timeout (not 1s to avoid false positives when user is not typing)
+    // 3 failures, 5 second timeout (not 1s to avoid false positives when user is not typing)
+    let health = BackendHealth::new(3, 5000);
 
     {
         let mut guard = app.lock();
@@ -69,6 +102,62 @@ pub fn spawn_backend_thread(
             let mut guard = app.lock();
             guard.last_error = Some(error.to_string());
         }
+    });
+
+    Ok(())
+}
+
+fn spawn_layout_only_backend_thread(
+    app: Arc<Mutex<DaemonApp>>,
+    preferred_mode: BackendMode,
+    stop: Arc<AtomicBool>,
+    degraded_mode: bool,
+) -> Result<()> {
+    let backend_config = { app.lock().config.backend.clone() };
+    let layout_controller = create_layout_controller(preferred_mode, Some(&backend_config));
+    let raw_backend_name = layout_controller.backend_name().to_string();
+    let backend_name = if degraded_mode {
+        format!("degraded/{raw_backend_name}")
+    } else {
+        raw_backend_name
+    };
+    let current_layout = layout_controller.current_layout().unwrap_or(Layout::EnUs);
+
+    {
+        let mut guard = app.lock();
+        guard.backend_name = backend_name.clone();
+        guard.active_layout = current_layout;
+        guard.last_error = None;
+    }
+
+    thread::spawn(move || {
+        info!("layout-only backend started: {backend_name}");
+        let mut consecutive_errors = 0u32;
+
+        while !stop.load(Ordering::Relaxed) {
+            match layout_controller.current_layout() {
+                Ok(layout) => {
+                    consecutive_errors = 0;
+                    let mut guard = app.lock();
+                    if guard.active_layout != layout {
+                        guard.active_layout = layout;
+                        guard.mark_runtime_dirty();
+                    }
+                    guard.last_error = None;
+                }
+                Err(error) => {
+                    consecutive_errors = consecutive_errors.saturating_add(1);
+                    if consecutive_errors == 1 || consecutive_errors % 10 == 0 {
+                        warn!("layout-only backend read failed: {error:#}");
+                    }
+                    app.lock().last_error = Some(error.to_string());
+                }
+            }
+
+            thread::sleep(Duration::from_millis(750));
+        }
+
+        info!("layout-only backend stopped: {backend_name}");
     });
 
     Ok(())
@@ -156,7 +245,7 @@ fn handle_event(
     if hotkeys.convert_last_word.is_double_shift()
         && (key == Key::KEY_LEFTSHIFT || key == Key::KEY_RIGHTSHIFT)
     {
-        if state.check_double_shift(value != 0) {
+        if state.check_double_shift(value) {
             info!("DoubleShift detected, triggering last word conversion");
             state.mark_consumed_releases([key]);
             trigger_last_word_conversion(
@@ -172,6 +261,10 @@ fn handle_event(
 
     if value == 0 {
         return Ok(true);
+    }
+
+    if !matches!(key, Key::KEY_LEFTSHIFT | Key::KEY_RIGHTSHIFT) {
+        state.note_non_shift_keypress();
     }
 
     if let Some((action, consumed_keys)) = hotkeys.action_for_press(key, state.hotkey_modifiers()) {
@@ -225,56 +318,6 @@ fn handle_event(
 
     state.token_layout = token_layout;
 
-    // P3 FIX: Real-time конвертация при auto_switch - проверяем токен после каждого символа
-    // Это позволяет конвертировать токены не только после пробела, но и в реальном времени
-    let auto_switch_enabled = {
-        let guard = app.lock();
-        guard.auto_switch
-    };
-
-    // Проверяем токен с новым символом для real-time конвертации
-    if auto_switch_enabled && !state.token.is_empty() {
-        let token_with_new_char = format!("{}{}", state.token, ch);
-        let decision = {
-            let mut guard = app.lock();
-            guard.process_token(
-                &token_with_new_char,
-                state.decision_context(state.token_layout, false),
-            )
-        };
-
-        // Если токен нужно конвертировать, делаем это немедленно
-        if matches!(decision.action, DecisionAction::Replace) {
-            let replacement = decision
-                .replacement
-                .clone()
-                .ok_or_else(|| anyhow!("replace decision without replacement payload"))?;
-            let target_layout = decision.target_layout.unwrap_or(state.token_layout);
-
-            replace_inline_token(
-                virtual_keyboard,
-                layout_controller,
-                &token_with_new_char,
-                &replacement,
-                target_layout,
-                state.modifiers.caps_lock,
-                &state.suppressor,
-            )?;
-
-            // Держим буфер синхронным с уже инжектированным корректным текстом.
-            state.token = replacement.clone();
-            state.token_layout = target_layout;
-
-            let mut guard = app.lock();
-            guard.active_layout = target_layout;
-            guard.last_error = None;
-            guard.mark_runtime_dirty();
-            state.remember_auto_correction(token_with_new_char, decision.clone());
-
-            return Ok(false);
-        }
-    }
-
     if is_boundary(ch) {
         if state.token.is_empty() {
             return Ok(true);
@@ -300,7 +343,7 @@ fn handle_event(
                 virtual_keyboard,
                 layout_controller,
                 original_token: &token,
-                boundary: ch,
+                boundary: Some(ch),
                 replacement: &replacement,
                 target_layout,
                 caps_lock: state.modifiers.caps_lock,
@@ -425,7 +468,7 @@ fn trigger_last_word_conversion(
                     virtual_keyboard,
                     layout_controller,
                     original_token: &token,
-                    boundary: ' ',
+                    boundary: None,
                     replacement: &result.replacement,
                     target_layout: result.target_layout,
                     caps_lock: state.modifiers.caps_lock,
@@ -456,41 +499,12 @@ fn trigger_last_word_conversion(
     Ok(())
 }
 
-fn replace_inline_token(
-    virtual_keyboard: &mut VirtualDevice,
-    layout_controller: &mut dyn LayoutController,
-    original_token: &str,
-    replacement: &str,
-    target_layout: Layout,
-    caps_lock: bool,
-    suppressor: &InjectionSuppressor,
-) -> Result<()> {
-    myswitcher_platform::injection::safe_inject_text(suppressor, replacement, || {
-        for _ in 0..original_token.chars().count() {
-            emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
-        }
-
-        layout_controller.switch_to(target_layout)?;
-        thread::sleep(Duration::from_millis(12));
-
-        for ch in replacement.chars() {
-            emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
-            suppressor.increment_injected();
-            thread::sleep(InjectionSuppressor::injection_delay());
-        }
-
-        Ok(())
-    })?;
-
-    Ok(())
-}
-
 /// Parameters for replace_last_token operation
 struct ReplaceParams<'a> {
     virtual_keyboard: &'a mut VirtualDevice,
     layout_controller: &'a mut dyn LayoutController,
     original_token: &'a str,
-    boundary: char,
+    boundary: Option<char>,
     replacement: &'a str,
     target_layout: Layout,
     caps_lock: bool,
@@ -509,31 +523,33 @@ fn replace_last_token(params: ReplaceParams<'_>) -> Result<()> {
         suppressor,
     } = params;
 
-    let backspace_count = original_token.chars().count() + 1;
+    let backspace_count = original_token.chars().count() + usize::from(boundary.is_some());
+    let injected_text = match boundary {
+        Some(ch) => format!("{}{}", replacement, ch),
+        None => replacement.to_string(),
+    };
+    ensure_emittable_text(target_layout, &injected_text, caps_lock)?;
 
     // Используем safe_inject_text для атомарной проверки и mark
-    myswitcher_platform::injection::safe_inject_text(
-        suppressor,
-        &format!("{}{}", replacement, boundary),
-        || {
-            // Backspace оригинального токена
-            for _ in 0..backspace_count {
-                emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
-            }
+    myswitcher_platform::injection::safe_inject_text(suppressor, &injected_text, || {
+        // Backspace оригинального токена
+        for _ in 0..backspace_count {
+            emit_key_click(virtual_keyboard, Key::KEY_BACKSPACE)?;
+        }
 
-            layout_controller.switch_to(target_layout)?;
-            thread::sleep(Duration::from_millis(12));
+        layout_controller.switch_to(target_layout)?;
+        thread::sleep(Duration::from_millis(12));
 
-            // Инъекция replacement + boundary
-            for ch in replacement.chars().chain(std::iter::once(boundary)) {
-                emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
-                suppressor.increment_injected();
-                thread::sleep(InjectionSuppressor::injection_delay());
-            }
+        // Инъекция replacement + boundary
+        let chars = replacement.chars().chain(boundary.into_iter());
+        for ch in chars {
+            emit_char(virtual_keyboard, target_layout, ch, caps_lock)?;
+            suppressor.increment_injected();
+            thread::sleep(InjectionSuppressor::injection_delay());
+        }
 
-            Ok(())
-        },
-    )?;
+        Ok(())
+    })?;
 
     Ok(())
 }
@@ -546,6 +562,7 @@ fn replace_selected_text(
     caps_lock: bool,
     suppressor: &InjectionSuppressor,
 ) -> Result<()> {
+    ensure_emittable_text(target_layout, replacement, caps_lock)?;
     myswitcher_platform::injection::safe_inject_text(suppressor, replacement, || {
         layout_controller.switch_to(target_layout)?;
         thread::sleep(Duration::from_millis(12));
@@ -644,6 +661,14 @@ fn discover_keyboard_devices(config: &BackendConfig) -> Result<Vec<InputDevice>>
     }
 
     Ok(devices)
+}
+
+fn evdev_degraded_mode(config: &BackendConfig, session_type: SessionType) -> Option<BackendMode> {
+    match session_type {
+        SessionType::Wayland if config.enable_wayland => Some(BackendMode::Wayland),
+        SessionType::X11 if config.enable_x11 => Some(BackendMode::X11),
+        _ => None,
+    }
 }
 
 fn is_keyboard_device(device: &Device) -> bool {
@@ -773,6 +798,15 @@ fn emit_char(
     Ok(())
 }
 
+fn ensure_emittable_text(layout: Layout, text: &str, caps_lock: bool) -> Result<()> {
+    for ch in text.chars() {
+        if char_to_keystroke(layout, ch, caps_lock).is_none() {
+            bail!("cannot emit unsupported character '{ch}'");
+        }
+    }
+    Ok(())
+}
+
 fn emit_key_press(virtual_keyboard: &mut VirtualDevice, key: Key) -> Result<()> {
     virtual_keyboard
         .emit(&[InputEvent::new(EventType::KEY, key.code(), 1)])
@@ -837,8 +871,10 @@ struct RuntimeState {
     suppressor: InjectionSuppressor,
     /// Track last shift press time for DoubleShift detection
     last_shift_press: Option<Instant>,
-    /// Count consecutive shift presses
+    /// Count pending shift taps in the current DoubleShift sequence.
     shift_press_count: u8,
+    /// Any non-shift key between taps cancels DoubleShift detection.
+    non_shift_between_shift_taps: bool,
     recent_auto_correction: Option<RecentAutoCorrection>,
 }
 
@@ -853,6 +889,7 @@ impl RuntimeState {
             suppressor: InjectionSuppressor::new(),
             last_shift_press: None,
             shift_press_count: 0,
+            non_shift_between_shift_taps: false,
             recent_auto_correction: None,
         }
     }
@@ -945,32 +982,40 @@ impl RuntimeState {
         }
     }
 
-    /// Check if this is a DoubleShift gesture (two quick shift presses)
-    fn check_double_shift(&mut self, shift_pressed: bool) -> bool {
-        if shift_pressed {
-            let now = Instant::now();
+    fn note_non_shift_keypress(&mut self) {
+        if self.shift_press_count > 0 {
+            self.non_shift_between_shift_taps = true;
+        }
+    }
 
-            // Reset if too much time has passed (>500ms)
-            if let Some(last_press) = self.last_shift_press {
-                if now.duration_since(last_press).as_millis() > 500 {
-                    self.shift_press_count = 0;
-                }
-            }
-
-            self.shift_press_count = self.shift_press_count.saturating_add(1);
-            self.last_shift_press = Some(now);
-
-            // DoubleShift detected on second press
-            if self.shift_press_count >= 2 {
-                self.shift_press_count = 0;
-                self.last_shift_press = None;
-                return true;
-            }
-        } else {
-            // Shift released
-            self.last_shift_press = None;
+    /// Check if this is a deliberate DoubleShift gesture (two quick shift taps
+    /// without other key presses between them).
+    fn check_double_shift(&mut self, value: i32) -> bool {
+        // We react only to key-down events and ignore repeats/releases.
+        if value != 1 {
+            return false;
         }
 
+        let now = Instant::now();
+
+        // Start a new sequence if previous tap is stale.
+        if let Some(last_press) = self.last_shift_press {
+            if now.duration_since(last_press).as_millis() > 500 {
+                self.shift_press_count = 0;
+                self.non_shift_between_shift_taps = false;
+            }
+        }
+
+        if self.shift_press_count == 1 && !self.non_shift_between_shift_taps {
+            self.shift_press_count = 0;
+            self.last_shift_press = None;
+            self.non_shift_between_shift_taps = false;
+            return true;
+        }
+
+        self.shift_press_count = 1;
+        self.last_shift_press = Some(now);
+        self.non_shift_between_shift_taps = false;
         false
     }
 }
@@ -1137,9 +1182,38 @@ const KEYMAP: &[KeyMapEntry] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{char_to_keystroke, key_to_char};
+    use super::{char_to_keystroke, evdev_degraded_mode, key_to_char};
     use evdev::Key;
+    use myswitcher_config::{BackendConfig, BackendMode};
     use myswitcher_core::Layout;
+    use myswitcher_platform::SessionType;
+
+    #[test]
+    fn evdev_fallback_prefers_wayland_in_wayland_session() {
+        let config = BackendConfig::default();
+        assert_eq!(
+            evdev_degraded_mode(&config, SessionType::Wayland),
+            Some(BackendMode::Wayland)
+        );
+    }
+
+    #[test]
+    fn evdev_fallback_prefers_x11_in_x11_session() {
+        let config = BackendConfig::default();
+        assert_eq!(
+            evdev_degraded_mode(&config, SessionType::X11),
+            Some(BackendMode::X11)
+        );
+    }
+
+    #[test]
+    fn evdev_fallback_is_disabled_if_backend_is_turned_off() {
+        let config = BackendConfig {
+            enable_wayland: false,
+            ..BackendConfig::default()
+        };
+        assert_eq!(evdev_degraded_mode(&config, SessionType::Wayland), None);
+    }
 
     #[test]
     fn maps_key_to_char_for_english() {

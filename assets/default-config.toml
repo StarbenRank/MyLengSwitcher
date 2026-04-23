@@ -16,6 +16,7 @@ confidence_margin = 1.0
 enable_typo_fix = true
 enable_case_fix = true
 enable_yofication = true
+allow_manual_in_terminal = true
 
 [backend]
 mode = "evdev"

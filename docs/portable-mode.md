@@ -42,10 +42,11 @@ The launcher searches in this order:
 
 - Portable desktop mode: GUI + diagnostics + manual helpers + honest degraded status.
 - Full access installed mode: add udev rules, ensure `/dev/input` and `/dev/uinput` access, optionally install the user service, then `evdev` full mode becomes available.
+- If `evdev` is configured but device access is still missing, daemon now auto-starts in layout-only `degraded/*` mode instead of failing.
 
 ## First Full-Access Step
 
-Use `Settings -> Full Access Setup -> Enable full access path`, or run the same privileged script manually:
+Use `Settings -> Full Access Setup -> One-click full access setup`, or run the same privileged script manually:
 
 ```bash
 pkexec ./scripts/install-udev-polkit.sh --full-access
@@ -54,7 +55,9 @@ pkexec ./scripts/install-udev-polkit.sh --full-access
 That setup path:
 
 - installs udev rules for `/dev/input` and `/dev/uinput`
+- ensures `uinput` kernel module autoload (`/etc/modules-load.d/myswitcher-uinput.conf`) and tries to load it immediately
 - adds the current account to the `myswitcher` group
+- switches backend mode to `evdev` from GUI automatically
 - installs `wl-clipboard` and `xclip` by default when a supported package manager is present
 - enables the user service from the GUI when the session is ready for it
 

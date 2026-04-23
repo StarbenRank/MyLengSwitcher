@@ -8,19 +8,27 @@ use myswitcher_core::Layout;
 
 use crate::layout::LayoutController;
 
-const KDE_SERVICE: &str = "org.kde.keyboard";
+const DEFAULT_KDE_SERVICE: &str = "org.kde.keyboard";
 const KDE_PATH: &str = "/Layouts";
 const KDE_INTERFACE: &str = "org.kde.KeyboardLayouts";
 
 pub struct KdeLayoutController {
     connection: Option<Connection>,
+    service: String,
     layouts_cache: Mutex<Option<Vec<Layout>>>,
 }
 
 impl Default for KdeLayoutController {
     fn default() -> Self {
+        Self::new(DEFAULT_KDE_SERVICE)
+    }
+}
+
+impl KdeLayoutController {
+    pub fn new(service: impl Into<String>) -> Self {
         Self {
             connection: Connection::session().ok(),
+            service: service.into(),
             layouts_cache: Mutex::new(None),
         }
     }
@@ -53,7 +61,7 @@ impl LayoutController for KdeLayoutController {
             return Ok(());
         }
 
-        command_set_layout(index)
+        command_set_layout(&self.service, index)
     }
 }
 
@@ -63,7 +71,7 @@ impl KdeLayoutController {
             return Ok(index);
         }
 
-        command_query_layout_index()
+        command_query_layout_index(&self.service)
     }
 
     fn query_layouts(&self) -> Result<Vec<Layout>> {
@@ -74,7 +82,7 @@ impl KdeLayoutController {
         let layouts = if let Some(layouts) = self.try_query_layouts_zbus()? {
             layouts
         } else {
-            command_query_layouts()?
+            command_query_layouts(&self.service)?
         };
 
         *self.layouts_cache.lock() = Some(layouts.clone());
@@ -131,16 +139,16 @@ impl KdeLayoutController {
             return Ok(None);
         };
 
-        let proxy = Proxy::new(connection, KDE_SERVICE, KDE_PATH, KDE_INTERFACE)
+        let proxy = Proxy::new(connection, self.service.as_str(), KDE_PATH, KDE_INTERFACE)
             .context("failed to create KDE keyboard DBus proxy")?;
         Ok(Some(proxy))
     }
 }
 
-fn command_query_layout_index() -> Result<usize> {
+fn command_query_layout_index(service: &str) -> Result<usize> {
     if command_exists("qdbus6") {
         let output = Command::new("qdbus6")
-            .args([KDE_SERVICE, KDE_PATH, "getLayout"])
+            .args([service, KDE_PATH, "getLayout"])
             .output()
             .context("failed to call qdbus6 getLayout")?;
 
@@ -163,7 +171,7 @@ fn command_query_layout_index() -> Result<usize> {
             "call",
             "--session",
             "--dest",
-            KDE_SERVICE,
+            service,
             "--object-path",
             KDE_PATH,
             "--method",
@@ -182,10 +190,10 @@ fn command_query_layout_index() -> Result<usize> {
     parse_gdbus_layout_index(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn command_query_layouts() -> Result<Vec<Layout>> {
+fn command_query_layouts(service: &str) -> Result<Vec<Layout>> {
     if command_exists("qdbus6") {
         let output = Command::new("qdbus6")
-            .args(["--literal", KDE_SERVICE, KDE_PATH, "getLayoutsList"])
+            .args(["--literal", service, KDE_PATH, "getLayoutsList"])
             .output()
             .context("failed to call qdbus6 getLayoutsList")?;
 
@@ -204,7 +212,7 @@ fn command_query_layouts() -> Result<Vec<Layout>> {
             "call",
             "--session",
             "--dest",
-            KDE_SERVICE,
+            service,
             "--object-path",
             KDE_PATH,
             "--method",
@@ -223,10 +231,10 @@ fn command_query_layouts() -> Result<Vec<Layout>> {
     parse_gdbus_layouts(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn command_set_layout(index: usize) -> Result<()> {
+fn command_set_layout(service: &str, index: usize) -> Result<()> {
     if command_exists("qdbus6") {
         let output = Command::new("qdbus6")
-            .args([KDE_SERVICE, KDE_PATH, "setLayout", &index.to_string()])
+            .args([service, KDE_PATH, "setLayout", &index.to_string()])
             .output()
             .context("failed to call qdbus6 setLayout")?;
 
@@ -253,7 +261,7 @@ fn command_set_layout(index: usize) -> Result<()> {
             "call",
             "--session",
             "--dest",
-            KDE_SERVICE,
+            service,
             "--object-path",
             KDE_PATH,
             "--method",

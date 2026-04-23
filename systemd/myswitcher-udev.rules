@@ -3,12 +3,10 @@
 # Install: copy to /etc/udev/rules.d/99-myswitcher.rules
 
 # Rules for keyboard input devices (/dev/input/event*)
-# Match keyboard devices by their properties and assign to myswitcher group
+# Prefer least-privilege matching to real keyboard-class devices only.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", GROUP="myswitcher", MODE="0660"
 KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*Keyboard*", GROUP="myswitcher", MODE="0660"
 KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*keyboard*", GROUP="myswitcher", MODE="0660"
-
-# Fallback: all input event devices (broader match for various keyboard types)
-KERNEL=="event*", SUBSYSTEM=="input", GROUP="myswitcher", MODE="0660"
 
 # Rule for /dev/uinput - required for injecting corrected keystrokes
 # Multiple matches for compatibility across different kernel configurations

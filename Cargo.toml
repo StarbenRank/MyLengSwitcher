@@ -7,6 +7,7 @@ members = [
     "crates/myswitcher-daemon",
     "crates/myswitcher-cli",
     "crates/myswitcher-gui",
+    "tests",
 ]
 resolver = "2"
 

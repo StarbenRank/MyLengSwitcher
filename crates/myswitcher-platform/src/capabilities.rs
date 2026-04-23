@@ -220,8 +220,28 @@ fn resolve_backend_capabilities(
             requires_input_devices: false,
             notes: vec!["diagnostic/demo backend only".to_string()],
         },
-        BackendMode::X11 => x11_capabilities(session_type, clipboard),
-        BackendMode::Wayland => wayland_capabilities(backend, clipboard),
+        BackendMode::X11 => {
+            if backend.map(|item| !item.enable_x11).unwrap_or(false) {
+                disabled_backend_capabilities(
+                    "x11-disabled",
+                    "X11 backend is disabled by configuration (backend.enable_x11=false)",
+                    clipboard,
+                )
+            } else {
+                x11_capabilities(session_type, clipboard)
+            }
+        }
+        BackendMode::Wayland => {
+            if backend.map(|item| !item.enable_wayland).unwrap_or(false) {
+                disabled_backend_capabilities(
+                    "wayland-disabled",
+                    "Wayland backend is disabled by configuration (backend.enable_wayland=false)",
+                    clipboard,
+                )
+            } else {
+                wayland_capabilities(backend, clipboard)
+            }
+        }
         BackendMode::Evdev => evdev_capabilities(
             session_type,
             backend,
@@ -229,6 +249,25 @@ fn resolve_backend_capabilities(
             evdev_access,
             uinput_access,
         ),
+    }
+}
+
+fn disabled_backend_capabilities(
+    backend_name: &str,
+    note: &str,
+    clipboard: &ClipboardCapability,
+) -> BackendCapabilities {
+    BackendCapabilities {
+        backend_name: backend_name.to_string(),
+        support_level: SupportLevel::Unsupported,
+        layout_query: false,
+        layout_switch: false,
+        raw_input_capture: false,
+        text_injection: false,
+        active_window_info: false,
+        clipboard_selection: clipboard.available,
+        requires_input_devices: false,
+        notes: vec![note.to_string()],
     }
 }
 
@@ -375,9 +414,19 @@ fn evdev_capabilities(
     evdev_access: bool,
     uinput_access: bool,
 ) -> BackendCapabilities {
+    let x11_enabled = backend.map(|item| item.enable_x11).unwrap_or(true);
+    let wayland_enabled = backend.map(|item| item.enable_wayland).unwrap_or(true);
+
     if !evdev_access || !uinput_access {
         return match session_type {
             SessionType::Wayland => {
+                if !wayland_enabled {
+                    return disabled_backend_capabilities(
+                        "degraded/wayland-disabled",
+                        "Wayland backend is disabled by configuration (backend.enable_wayland=false)",
+                        clipboard,
+                    );
+                }
                 let mut base = wayland_capabilities(backend, clipboard);
                 base.backend_name = format!("degraded/{}", base.backend_name);
                 base.notes
@@ -385,6 +434,13 @@ fn evdev_capabilities(
                 base
             }
             SessionType::X11 => {
+                if !x11_enabled {
+                    return disabled_backend_capabilities(
+                        "degraded/x11-disabled",
+                        "X11 backend is disabled by configuration (backend.enable_x11=false)",
+                        clipboard,
+                    );
+                }
                 let mut base = x11_capabilities(session_type, clipboard);
                 base.backend_name = format!("degraded/{}", base.backend_name);
                 base.support_level = SupportLevel::Partial;
@@ -411,6 +467,13 @@ fn evdev_capabilities(
 
     match session_type {
         SessionType::Wayland => {
+            if !wayland_enabled {
+                return disabled_backend_capabilities(
+                    "evdev/wayland-disabled",
+                    "Wayland backend is disabled by configuration (backend.enable_wayland=false)",
+                    clipboard,
+                );
+            }
             let mut notes = vec!["evdev/uinput full-access mode is available".to_string()];
             let helper = wayland_capabilities(backend, clipboard);
             notes.extend(helper.notes);
@@ -431,18 +494,27 @@ fn evdev_capabilities(
                 notes,
             }
         }
-        SessionType::X11 => BackendCapabilities {
-            backend_name: "evdev/x11-xkb".to_string(),
-            support_level: SupportLevel::Full,
-            layout_query: true,
-            layout_switch: true,
-            raw_input_capture: true,
-            text_injection: true,
-            active_window_info: true,
-            clipboard_selection: clipboard.available,
-            requires_input_devices: true,
-            notes: vec!["evdev capture is paired with X11 XKB layout control".to_string()],
-        },
+        SessionType::X11 => {
+            if !x11_enabled {
+                return disabled_backend_capabilities(
+                    "evdev/x11-disabled",
+                    "X11 backend is disabled by configuration (backend.enable_x11=false)",
+                    clipboard,
+                );
+            }
+            BackendCapabilities {
+                backend_name: "evdev/x11-xkb".to_string(),
+                support_level: SupportLevel::Full,
+                layout_query: true,
+                layout_switch: true,
+                raw_input_capture: true,
+                text_injection: true,
+                active_window_info: true,
+                clipboard_selection: clipboard.available,
+                requires_input_devices: true,
+                notes: vec!["evdev capture is paired with X11 XKB layout control".to_string()],
+            }
+        }
         SessionType::Headless => BackendCapabilities {
             backend_name: "evdev/headless".to_string(),
             support_level: SupportLevel::Partial,

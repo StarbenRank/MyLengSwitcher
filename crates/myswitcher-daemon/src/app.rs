@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use myswitcher_config::{load_json_or_default, load_learning, save_json, AppConfig, AppPaths};
+use myswitcher_config::{
+    load_json_or_default, load_learning, save_json, AppConfig, AppPaths, BackendMode,
+};
 use myswitcher_core::{
     Decision, DecisionContext, DecisionEngine, FieldKind, Layout, TinyAssistant, TinyFeedbackSample,
 };
@@ -74,6 +76,7 @@ impl DaemonApp {
     }
 
     pub fn status(&self, mode: &str) -> DaemonStatus {
+        let effective_mode = self.effective_backend_mode();
         DaemonStatus {
             mode: mode.to_string(),
             auto_switch: self.auto_switch,
@@ -81,12 +84,31 @@ impl DaemonApp {
             backend_name: self.backend_name.clone(),
             last_error: self.last_error.clone(),
             portable_mode: self.paths.portable_mode,
-            platform: probe_platform(self.config.backend.mode, Some(&self.config.backend)),
+            platform: probe_platform(effective_mode, Some(&self.config.backend)),
         }
     }
 
     pub fn set_backend_name(&mut self, name: impl Into<String>) {
         self.backend_name = name.into();
+    }
+
+    fn effective_backend_mode(&self) -> BackendMode {
+        let name = self.backend_name.to_ascii_lowercase();
+        if name.starts_with("evdev") {
+            BackendMode::Evdev
+        } else if name.starts_with("x11") {
+            BackendMode::X11
+        } else if name.starts_with("kde")
+            || name.starts_with("wayland")
+            || name.starts_with("sway")
+            || name.starts_with("hyprland")
+        {
+            BackendMode::Wayland
+        } else if name.starts_with("stdin-demo") {
+            BackendMode::StdinDemo
+        } else {
+            self.config.backend.mode
+        }
     }
 
     pub fn process_token(&mut self, token: &str, context: DecisionContext) -> Decision {

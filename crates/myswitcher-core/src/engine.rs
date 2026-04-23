@@ -20,6 +20,7 @@ pub struct EngineConfig {
     pub enable_typo_fix: bool,
     pub enable_case_fix: bool,
     pub enable_yofication: bool,
+    pub allow_manual_in_terminal: bool,
     pub tiny_nn: TinyModelConfig,
 }
 
@@ -32,6 +33,7 @@ impl Default for EngineConfig {
             enable_typo_fix: true,
             enable_case_fix: true,
             enable_yofication: true,
+            allow_manual_in_terminal: true,
             tiny_nn: TinyModelConfig::default(),
         }
     }
@@ -155,6 +157,23 @@ impl DecisionEngine {
                     "manual and automatic correction are disabled in password-like fields"
                         .to_string(),
                 ],
+            );
+        }
+
+        if context.manual
+            && matches!(context.field_kind, crate::models::FieldKind::Terminal)
+            && !self.config.allow_manual_in_terminal
+        {
+            return self.blocked_decision(
+                Decision::bypass(
+                    DecisionReason::UnsafeField,
+                    "manual conversion is disabled in terminal by configuration",
+                ),
+                trimmed,
+                context.active_layout,
+                ScoreBreakdown::default(),
+                true,
+                vec!["general.allow_manual_in_terminal=false".to_string()],
             );
         }
 
@@ -303,7 +322,7 @@ impl DecisionEngine {
                 .reasons
                 .iter()
                 .any(|reason| matches!(reason, DecisionReason::CaseFixed | DecisionReason::Yofied));
-        let explanation = build_explanation(
+        let mut explanation = build_explanation(
             trimmed,
             baseline_layout,
             baseline,
@@ -324,6 +343,29 @@ impl DecisionEngine {
                     "best candidate already matches input (layout={}, score={:.2})",
                     best.layout.as_code(),
                     best.adjusted_score.total
+                ),
+            );
+            decision.explanation = Some(explanation);
+            return decision;
+        }
+
+        let keep_probability = tiny_inference.probabilities[0];
+        let replace_probability = match best.layout {
+            Layout::Ru => tiny_inference.probabilities[1],
+            Layout::EnUs => tiny_inference.probabilities[2],
+        };
+        let tiny_model_veto = !context.manual
+            && keep_probability > (replace_probability + 0.20)
+            && improvement < (self.config.confidence_margin * 1.5)
+            && best.adjusted_score.total < (self.config.correction_threshold + 1.5);
+        if tiny_model_veto {
+            explanation.notes.push(format!(
+                "tiny model veto: keep={keep_probability:.2}, replace={replace_probability:.2}"
+            ));
+            let mut decision = Decision::keep(
+                DecisionReason::TinyModelVeto,
+                format!(
+                    "tiny model rejected borderline replace (keep={keep_probability:.2}, replace={replace_probability:.2})"
                 ),
             );
             decision.explanation = Some(explanation);
@@ -605,6 +647,21 @@ mod tests {
             },
         );
         assert_eq!(decision.replacement.as_deref(), Some("привет"));
+    }
+
+    #[test]
+    fn blocks_manual_conversion_in_terminal_when_disabled_by_config() {
+        let mut engine = engine();
+        engine.config.allow_manual_in_terminal = false;
+        let decision = engine.decide(
+            "ghbdtn",
+            &DecisionContext {
+                field_kind: FieldKind::Terminal,
+                manual: true,
+                ..DecisionContext::default()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Bypass);
     }
 
     #[test]

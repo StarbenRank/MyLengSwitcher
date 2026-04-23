@@ -15,7 +15,7 @@ myswitcher-config = { path = "../myswitcher-config" }
 myswitcher-core = { path = "../myswitcher-core" }
 
 # X11 support
-x11rb = { version = "0.13", features = ["record", "xkb", "allow-unsafe-code"] }
+x11rb = { version = "0.13", features = ["record", "xkb"] }
 
 # Wayland support
 zbus = { version = "4.0" }

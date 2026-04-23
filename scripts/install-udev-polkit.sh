@@ -12,6 +12,7 @@ esac
 ROOT_DIR=$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)
 RULES_SOURCE="$ROOT_DIR/systemd/myswitcher-udev.rules"
 RULES_TARGET="/etc/udev/rules.d/99-myswitcher.rules"
+UINPUT_MODULES_TARGET="/etc/modules-load.d/myswitcher-uinput.conf"
 GROUP_NAME="myswitcher"
 DEFAULT_PACKAGES="wl-clipboard xclip"
 
@@ -68,6 +69,23 @@ install_udev_rules() {
   printf '%s\n' "Installed MySwitcher udev rules to $RULES_TARGET"
 }
 
+ensure_uinput_support() {
+  install -d /etc/modules-load.d
+  printf '%s\n' "uinput" > "$UINPUT_MODULES_TARGET"
+
+  if [ ! -e /dev/uinput ] && command_exists modprobe; then
+    modprobe uinput || true
+    sleep 1
+  fi
+
+  if [ ! -e /dev/uinput ]; then
+    printf '%s\n' "Kernel device /dev/uinput is still unavailable. Load the 'uinput' module and run setup again." >&2
+    return 1
+  fi
+
+  printf '%s\n' "uinput support is configured and /dev/uinput is available."
+}
+
 ensure_user_membership() {
   USER_NAME=$(target_user || true)
   if [ -z "$USER_NAME" ]; then
@@ -82,6 +100,83 @@ ensure_user_membership() {
 
   usermod -a -G "$GROUP_NAME" "$USER_NAME"
   printf '%s\n' "Added '$USER_NAME' to group '$GROUP_NAME'. Re-login is required for the current session to pick it up."
+}
+
+remove_user_membership() {
+  USER_NAME=$(target_user || true)
+  if [ -z "$USER_NAME" ]; then
+    printf '%s\n' "Could not determine the non-root user to remove from '$GROUP_NAME'." >&2
+    return 0
+  fi
+
+  if ! getent group "$GROUP_NAME" >/dev/null 2>&1; then
+    printf '%s\n' "Group '$GROUP_NAME' is already absent."
+    return 0
+  fi
+
+  if ! id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$GROUP_NAME"; then
+    printf '%s\n' "User '$USER_NAME' is already not a member of '$GROUP_NAME'."
+    return 0
+  fi
+
+  if command_exists gpasswd; then
+    if gpasswd -d "$USER_NAME" "$GROUP_NAME" >/dev/null 2>&1; then
+      printf '%s\n' "Removed '$USER_NAME' from group '$GROUP_NAME'."
+      return 0
+    fi
+  fi
+
+  if command_exists deluser; then
+    if deluser "$USER_NAME" "$GROUP_NAME" >/dev/null 2>&1; then
+      printf '%s\n' "Removed '$USER_NAME' from group '$GROUP_NAME'."
+      return 0
+    fi
+  fi
+
+  printf '%s\n' "Warning: could not remove '$USER_NAME' from group '$GROUP_NAME' automatically." >&2
+  return 1
+}
+
+remove_group_if_empty() {
+  if ! getent group "$GROUP_NAME" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  MEMBERS=$(getent group "$GROUP_NAME" | awk -F: '{print $4}')
+  if [ -n "$MEMBERS" ]; then
+    return 0
+  fi
+
+  if command_exists groupdel; then
+    if groupdel "$GROUP_NAME" >/dev/null 2>&1; then
+      printf '%s\n' "Removed empty group '$GROUP_NAME'."
+      return 0
+    fi
+  fi
+
+  printf '%s\n' "Warning: group '$GROUP_NAME' is empty, but could not be removed." >&2
+  return 1
+}
+
+uninstall_udev_and_uinput() {
+  if [ -f "$RULES_TARGET" ]; then
+    rm -f "$RULES_TARGET"
+    printf '%s\n' "Removed MySwitcher udev rules from $RULES_TARGET"
+  else
+    printf '%s\n' "MySwitcher udev rules are already absent."
+  fi
+
+  if [ -f "$UINPUT_MODULES_TARGET" ]; then
+    rm -f "$UINPUT_MODULES_TARGET"
+    printf '%s\n' "Removed uinput module-load config at $UINPUT_MODULES_TARGET"
+  else
+    printf '%s\n' "uinput module-load config is already absent."
+  fi
+
+  if command_exists udevadm; then
+    udevadm control --reload-rules || true
+    udevadm trigger || true
+  fi
 }
 
 detect_package_manager() {
@@ -114,7 +209,7 @@ install_clipboard_tools() {
 
   if [ -z "$PM" ]; then
     printf '%s\n' "No supported package manager found for clipboard tool installation." >&2
-    exit 1
+    return 1
   fi
 
   case "$PM" in
@@ -133,7 +228,7 @@ install_clipboard_tools() {
       ;;
     *)
       printf 'Unsupported package manager: %s\n' "$PM" >&2
-      exit 1
+      return 1
       ;;
   esac
 
@@ -143,6 +238,7 @@ install_clipboard_tools() {
 case "$MODE" in
   --udev-only)
     install_udev_rules
+    ensure_uinput_support
     ensure_user_membership
     ;;
   --clipboard-only)
@@ -150,11 +246,19 @@ case "$MODE" in
     ;;
   --full-access)
     install_udev_rules
+    ensure_uinput_support
     ensure_user_membership
-    install_clipboard_tools
+    if ! install_clipboard_tools; then
+      printf '%s\n' "Warning: clipboard tools were not installed automatically. Full auto-switching can still work, but selected-text conversion may remain unavailable." >&2
+    fi
+    ;;
+  --uninstall)
+    uninstall_udev_and_uinput
+    remove_user_membership || true
+    remove_group_if_empty || true
     ;;
   *)
-    printf 'Usage: %s [--udev-only|--clipboard-only|--full-access]\n' "$0" >&2
+    printf 'Usage: %s [--udev-only|--clipboard-only|--full-access|--uninstall]\n' "$0" >&2
     exit 1
     ;;
 esac

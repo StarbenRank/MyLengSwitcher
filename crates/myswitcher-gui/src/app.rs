@@ -1,5 +1,6 @@
 use std::{
     env, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
@@ -8,7 +9,7 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 use eframe::egui::{self, Color32, RichText, Stroke};
-use myswitcher_config::{AppConfig, AppPaths, UiLanguage};
+use myswitcher_config::{AppConfig, AppPaths, BackendMode, UiLanguage};
 use myswitcher_ipc::{request, ClientRequest, DaemonResponse, DaemonStatus, StatsSnapshot};
 use myswitcher_platform::{probe_platform, PlatformDiagnostics, SupportLevel};
 use tokio::runtime::Runtime;
@@ -364,6 +365,12 @@ impl MySwitcherGui {
             return;
         }
 
+        if let Err(error) = self.ensure_full_access_backend_config() {
+            self.message = error.to_string();
+            self.message_type = MessageType::Error;
+            return;
+        }
+
         match self.enable_autostart() {
             Ok(()) => {
                 self.refresh_setup_state();
@@ -388,6 +395,127 @@ impl MySwitcherGui {
                 self.message = error.to_string();
                 self.message_type = MessageType::Error;
             }
+        }
+    }
+
+    fn ensure_full_access_backend_config(&mut self) -> Result<()> {
+        if normalize_full_access_backend(&mut self.config) {
+            self.config.save(&self.config_path)?;
+            let _ = self
+                .runtime
+                .block_on(request(&self.socket_path, &ClientRequest::ReloadConfig));
+        }
+
+        Ok(())
+    }
+
+    fn disable_myswitcher(&mut self) {
+        let lang = self.config.gui.language;
+        let mut warnings = Vec::new();
+
+        if self.config.general.auto_switch {
+            self.config.general.auto_switch = false;
+            if let Err(error) = self.config.save(&self.config_path) {
+                self.message = loc_owned(
+                    lang,
+                    format!("Failed to save disabled state: {error:#}"),
+                    format!("Не удалось сохранить состояние отключения: {error:#}"),
+                );
+                self.message_type = MessageType::Error;
+                return;
+            }
+            let _ = self
+                .runtime
+                .block_on(request(&self.socket_path, &ClientRequest::ReloadConfig));
+        }
+
+        if let Err(error) = stop_and_disable_service(true) {
+            warnings.push(error.to_string());
+        }
+        let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
+
+        self.refresh_setup_state();
+        self.daemon_status = None;
+
+        if warnings.is_empty() {
+            self.message = loc(
+                lang,
+                "MySwitcher is disabled: auto mode is off and the user service is stopped.",
+                "MySwitcher отключен: авто-режим выключен, user service остановлен.",
+            )
+            .to_string();
+            self.message_type = MessageType::Success;
+        } else {
+            self.message = loc_owned(
+                lang,
+                format!(
+                    "MySwitcher was partially disabled. Warnings: {}",
+                    warnings.join(" | ")
+                ),
+                format!(
+                    "MySwitcher отключён частично. Предупреждения: {}",
+                    warnings.join(" | ")
+                ),
+            );
+            self.message_type = MessageType::Info;
+        }
+    }
+
+    fn clean_uninstall_traces(&mut self) {
+        let lang = self.config.gui.language;
+        let mut warnings = Vec::new();
+
+        if let Err(error) = stop_and_disable_service(true) {
+            warnings.push(error.to_string());
+        }
+        let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
+
+        if let Err(error) = self.run_privileged_setup(
+            &["--uninstall"],
+            "System-wide MySwitcher traces were removed.",
+            "Системные следы MySwitcher удалены.",
+        ) {
+            warnings.push(error.to_string());
+        }
+
+        if let Err(error) = remove_local_traces(&self.paths, &self.socket_path) {
+            self.message = loc_owned(
+                lang,
+                format!("Failed to remove local traces: {error:#}"),
+                format!("Не удалось удалить локальные следы: {error:#}"),
+            );
+            self.message_type = MessageType::Error;
+            return;
+        }
+
+        self.service_status = ServiceStatus::default();
+        self.udev_status = UdevStatus::default();
+        self.daemon_status = None;
+        self.stats_snapshot = None;
+        self.config = AppConfig::default();
+        self.local_platform = probe_platform(self.config.backend.mode, Some(&self.config.backend));
+
+        if warnings.is_empty() {
+            self.message = loc(
+                lang,
+                "MySwitcher traces were removed. You can close the app now.",
+                "Следы MySwitcher удалены. Приложение можно закрыть.",
+            )
+            .to_string();
+            self.message_type = MessageType::Success;
+        } else {
+            self.message = loc_owned(
+                lang,
+                format!(
+                    "Local traces were removed, but some system cleanup steps failed: {}",
+                    warnings.join(" | ")
+                ),
+                format!(
+                    "Локальные следы удалены, но часть системной очистки завершилась с ошибкой: {}",
+                    warnings.join(" | ")
+                ),
+            );
+            self.message_type = MessageType::Info;
         }
     }
 
@@ -1101,8 +1229,8 @@ impl MySwitcherGui {
                     let full_access_btn = egui::Button::new(
                         RichText::new(loc(
                             lang,
-                            "Enable full access path",
-                            "Включить full access path",
+                            "One-click full access setup",
+                            "One-click настройка full access",
                         ))
                         .size(15.0)
                         .strong()
@@ -1154,8 +1282,8 @@ impl MySwitcherGui {
                     ui.label(
                         RichText::new(loc(
                             lang,
-                            "Full-access installs udev rules, adds your account to the myswitcher group, installs clipboard tools, and then enables the user service when possible.",
-                            "Full-access устанавливает udev rules, добавляет вашу учётную запись в группу myswitcher, ставит clipboard tools и затем включает user service, когда это возможно.",
+                            "One-click full-access installs udev rules, ensures uinput support, adds your account to the myswitcher group, installs clipboard tools, switches backend mode to evdev, and then enables the user service when possible.",
+                            "One-click full-access устанавливает udev rules, включает поддержку uinput, добавляет вашу учётную запись в группу myswitcher, ставит clipboard tools, переключает backend в evdev и затем включает user service, когда это возможно.",
                         ))
                         .size(12.0)
                         .color(MUTED),
@@ -1181,6 +1309,73 @@ impl MySwitcherGui {
                         );
                     }
                 });
+            },
+        );
+
+        ui.add_space(12.0);
+
+        card(
+            ui,
+            loc(lang, "Disable And Cleanup", "Отключение и очистка"),
+            loc(
+                lang,
+                "Disable MySwitcher instantly or remove local/system traces",
+                "Мгновенно отключить MySwitcher или удалить локальные/системные следы",
+            ),
+            |ui| {
+                let busy = self.install_in_progress.0.load(Ordering::SeqCst);
+
+                ui.horizontal_wrapped(|ui| {
+                    let disable_btn = egui::Button::new(
+                        RichText::new(loc(lang, "Disable MySwitcher", "Отключить MySwitcher"))
+                            .size(15.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(ORANGE)
+                    .min_size(egui::vec2(220.0, 42.0));
+
+                    if ui.add_enabled(!busy, disable_btn).clicked() {
+                        self.disable_myswitcher();
+                    }
+
+                    let uninstall_btn = egui::Button::new(
+                        RichText::new(loc(
+                            lang,
+                            "Remove All Traces",
+                            "Удалить все следы",
+                        ))
+                        .size(15.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                    )
+                    .fill(RED)
+                    .min_size(egui::vec2(220.0, 42.0));
+
+                    if ui.add_enabled(!busy, uninstall_btn).clicked() {
+                        self.clean_uninstall_traces();
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(loc(
+                        lang,
+                        "Disable: turns off auto mode and stops/disables user service.",
+                        "Отключить: выключает авто-режим и останавливает/выключает user service.",
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(loc(
+                        lang,
+                        "Remove All Traces: removes user data/state/service files and runs privileged cleanup for udev/uinput/group settings.",
+                        "Удалить все следы: удаляет пользовательские данные/состояние/service-файлы и запускает привилегированную очистку udev/uinput/группы.",
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
             },
         );
 
@@ -1409,9 +1604,8 @@ impl MySwitcherGui {
     /// Включение автозапуска
     fn enable_autostart(&mut self) -> Result<()> {
         let lang = self.config.gui.language;
-        if !self.service_status.installed {
-            self.install_service()?;
-        }
+        // Always (re)sync the unit file so stale ExecStart paths are repaired automatically.
+        self.install_service()?;
         if self.can_start_service_now() {
             systemctl_user(&["enable", "--now", SERVICE_NAME])?;
             self.message = loc(
@@ -1708,6 +1902,125 @@ fn systemctl_user(args: &[&str]) -> Result<(String, String)> {
     }
 }
 
+fn systemctl_user_ignore_missing(args: &[&str]) -> Result<()> {
+    match systemctl_user(args) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if is_missing_unit_error(&error.to_string()) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn is_missing_unit_error(message: &str) -> bool {
+    let normalized = message.to_ascii_lowercase();
+    normalized.contains("could not be found")
+        || normalized.contains("unit not found")
+        || normalized.contains("not loaded")
+        || normalized.contains("no such file")
+        || normalized.contains("not-found")
+}
+
+fn stop_and_disable_service(_best_effort: bool) -> Result<()> {
+    let mut failures = Vec::new();
+
+    if let Err(error) = systemctl_user_ignore_missing(&["disable", "--now", SERVICE_NAME]) {
+        failures.push(error.to_string());
+    }
+
+    if let Err(error) = systemctl_user_ignore_missing(&["stop", SERVICE_NAME]) {
+        failures.push(error.to_string());
+    }
+
+    if let Err(error) = systemctl_user_ignore_missing(&["disable", SERVICE_NAME]) {
+        failures.push(error.to_string());
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", failures.join(" | "))
+    }
+}
+
+fn remove_local_traces(paths: &AppPaths, socket_path: &Path) -> Result<()> {
+    let mut remove_file_targets = vec![
+        paths.config_path.as_path(),
+        paths.learning_path.as_path(),
+        paths.stats_path.as_path(),
+        paths.ml_model_path.as_path(),
+        paths.ml_feedback_path.as_path(),
+        paths.crash_state_path.as_path(),
+        paths.socket_path.as_path(),
+    ];
+    if socket_path != paths.socket_path.as_path() {
+        remove_file_targets.push(socket_path);
+    }
+
+    for file in remove_file_targets {
+        remove_file_if_exists(file)?;
+    }
+
+    if let Some(home) = home_dir() {
+        for unit_path in [
+            home.join(".config/systemd/user").join(SERVICE_NAME),
+            home.join(".config/systemd/user/default.target.wants")
+                .join(SERVICE_NAME),
+            home.join(".local/share/systemd/user").join(SERVICE_NAME),
+        ] {
+            remove_file_if_exists(&unit_path)?;
+        }
+    }
+
+    for dir in [&paths.log_dir, &paths.state_dir, &paths.data_dir, &paths.config_dir] {
+        remove_dir_all_if_exists(dir)?;
+    }
+
+    if paths.portable_mode {
+        if let Some(root) = &paths.portable_root {
+            let portable_root = root.join(".myswitcher-portable");
+            remove_dir_if_empty(&portable_root)?;
+        }
+    }
+
+    let _ = systemctl_user_ignore_missing(&["daemon-reload"]);
+    Ok(())
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("failed to remove {}", path.display())),
+    }
+}
+
+fn remove_dir_all_if_exists(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+
+    fs::remove_dir_all(path).with_context(|| format!("failed to remove {}", path.display()))
+}
+
+fn remove_dir_if_empty(path: &Path) -> Result<()> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error).with_context(|| format!("failed to remove {}", path.display())),
+    }
+}
+
 fn existing_service_unit_path() -> Option<PathBuf> {
     let local = home_dir()?.join(".config/systemd/user").join(SERVICE_NAME);
     if local.exists() {
@@ -1732,13 +2045,23 @@ fn detect_daemon_executable() -> Result<PathBuf> {
     }
 
     if let Some(root) = current_bundle_root() {
-        for candidate in [
-            root.join("bin/myswitcherd"),
-            root.join("target/release/myswitcherd"),
-            root.join("target/debug/myswitcherd"),
-        ] {
-            if candidate.exists() {
-                return Ok(candidate);
+        if let Some(candidate) = first_existing_daemon_candidate(&root) {
+            return Ok(candidate);
+        }
+
+        // Source checkout fallback: if daemon binary is missing but Cargo.toml exists,
+        // try building myswitcherd once so one-click setup can recover automatically.
+        if root.join("Cargo.toml").exists() {
+            let build_status = Command::new("cargo")
+                .current_dir(&root)
+                .args(["build", "-p", "myswitcher-daemon"])
+                .status()
+                .context("failed to invoke cargo build for myswitcher-daemon")?;
+
+            if build_status.success() {
+                if let Some(candidate) = first_existing_daemon_candidate(&root) {
+                    return Ok(candidate);
+                }
             }
         }
     }
@@ -1749,6 +2072,20 @@ fn detect_daemon_executable() -> Result<PathBuf> {
     }
 
     bail!("could not locate myswitcherd next to the GUI executable or in /usr/bin")
+}
+
+fn first_existing_daemon_candidate(root: &Path) -> Option<PathBuf> {
+    for candidate in [
+        root.join("bin/myswitcherd"),
+        root.join("target/debug/myswitcherd"),
+        root.join("target/release/myswitcherd"),
+    ] {
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    None
 }
 
 fn build_user_service(daemon_path: &Path, portable_root: Option<&Path>) -> String {
@@ -1771,7 +2108,7 @@ fn build_user_service(daemon_path: &Path, portable_root: Option<&Path>) -> Strin
 
     if let Some(root) = portable_root {
         let root_str = root.to_string_lossy();
-        unit.push(format!("WorkingDirectory={}", systemd_quote(&root_str)));
+        unit.push(format!("WorkingDirectory={root_str}"));
         unit.push(format!(
             "Environment={}",
             systemd_quote(&format!("MYSWITCHER_PORTABLE_ROOT={root_str}"))
@@ -1810,9 +2147,36 @@ fn current_bundle_root() -> Option<PathBuf> {
     Some(parent)
 }
 
+fn normalize_full_access_backend(config: &mut AppConfig) -> bool {
+    let mut changed = false;
+
+    if config.backend.mode != BackendMode::Evdev {
+        config.backend.mode = BackendMode::Evdev;
+        changed = true;
+    }
+
+    if !config.backend.enable_evdev {
+        config.backend.enable_evdev = true;
+        changed = true;
+    }
+
+    if !config.backend.enable_wayland {
+        config.backend.enable_wayland = true;
+        changed = true;
+    }
+
+    if !config.backend.enable_x11 {
+        config.backend.enable_x11 = true;
+        changed = true;
+    }
+
+    changed
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{build_user_service, systemd_quote};
+    use super::{build_user_service, normalize_full_access_backend, systemd_quote};
+    use myswitcher_config::{AppConfig, BackendMode};
     use std::path::Path;
 
     #[test]
@@ -1831,8 +2195,32 @@ mod tests {
         );
 
         assert!(unit.contains("ExecStart=\"/tmp/MySwitcher/bin/myswitcherd\" --mode configured"));
-        assert!(unit.contains("WorkingDirectory=\"/tmp/MySwitcher bundle\""));
+        assert!(unit.contains("WorkingDirectory=/tmp/MySwitcher bundle"));
         assert!(unit.contains("Environment=\"MYSWITCHER_PORTABLE_ROOT=/tmp/MySwitcher bundle\""));
+    }
+
+    #[test]
+    fn normalize_full_access_backend_switches_mode_and_capabilities() {
+        let mut config = AppConfig::default();
+        config.backend.mode = BackendMode::X11;
+        config.backend.enable_evdev = false;
+        config.backend.enable_wayland = false;
+        config.backend.enable_x11 = false;
+
+        let changed = normalize_full_access_backend(&mut config);
+
+        assert!(changed);
+        assert_eq!(config.backend.mode, BackendMode::Evdev);
+        assert!(config.backend.enable_evdev);
+        assert!(config.backend.enable_wayland);
+        assert!(config.backend.enable_x11);
+    }
+
+    #[test]
+    fn normalize_full_access_backend_is_idempotent() {
+        let mut config = AppConfig::default();
+        let changed = normalize_full_access_backend(&mut config);
+        assert!(!changed);
     }
 }
 

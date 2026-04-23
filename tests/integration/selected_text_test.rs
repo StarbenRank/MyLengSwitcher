@@ -4,7 +4,6 @@
 //! mechanism works correctly for converting text in different layouts.
 
 use myswitcher_config::{AppConfig, AppPaths};
-use myswitcher_core::{EngineConfig, ExceptionSet, Layout, LearningStore};
 use myswitcher_daemon::{
     app::DaemonApp, selected_text::convert_selected_text_auto, stats::DaemonStats,
 };
@@ -12,7 +11,7 @@ use myswitcher_platform::{
     clear_selection, get_clipboard_backend, get_selection, set_selection, ClipboardBackend,
     ClipboardError, ClipboardResult, DEFAULT_SELECTION_TIMEOUT_MS,
 };
-use std::path::PathBuf;
+use std::fs;
 
 /// Test that ClipboardBackend enum variants exist and can be constructed.
 #[test]
@@ -111,32 +110,7 @@ fn test_convert_selected_text_signature() {
 #[test]
 fn test_convert_selected_text_no_backend() {
     // Create a minimal DaemonApp for testing
-    let paths = AppPaths {
-        config_dir: PathBuf::from("/tmp/myswitcher_test"),
-        data_dir: PathBuf::from("/tmp/myswitcher_test"),
-        state_dir: PathBuf::from("/tmp/myswitcher_test"),
-        log_dir: PathBuf::from("/tmp/myswitcher_test"),
-        socket_path: PathBuf::from("/tmp/myswitcher_test.sock"),
-        config_path: PathBuf::from("/tmp/myswitcher_test/config.toml"),
-        learning_path: PathBuf::from("/tmp/myswitcher_test/learning.json"),
-        stats_path: PathBuf::from("/tmp/myswitcher_test/stats.json"),
-    };
-
-    let mut app = DaemonApp {
-        config: AppConfig::default(),
-        config_path: PathBuf::from("/tmp/myswitcher_test/config.toml"),
-        paths,
-        engine: myswitcher_core::DecisionEngine::new(
-            EngineConfig::default(),
-            ExceptionSet::default(),
-            LearningStore::default(),
-        ),
-        stats: DaemonStats::default(),
-        auto_switch: true,
-        active_layout: Layout::EnUs,
-        backend_name: "test".to_string(),
-        last_error: None,
-    };
+    let mut app = create_test_app("myswitcher_test");
 
     // This should not panic even if no backend is available
     let result = convert_selected_text_auto(&mut app);
@@ -192,32 +166,7 @@ fn test_selected_text_conversions_stat_tracking() {
 #[test]
 fn test_convert_selected_text_updates_stats() {
     // Create a minimal DaemonApp for testing
-    let paths = AppPaths {
-        config_dir: PathBuf::from("/tmp/myswitcher_test2"),
-        data_dir: PathBuf::from("/tmp/myswitcher_test2"),
-        state_dir: PathBuf::from("/tmp/myswitcher_test2"),
-        log_dir: PathBuf::from("/tmp/myswitcher_test2"),
-        socket_path: PathBuf::from("/tmp/myswitcher_test2.sock"),
-        config_path: PathBuf::from("/tmp/myswitcher_test2/config.toml"),
-        learning_path: PathBuf::from("/tmp/myswitcher_test2/learning.json"),
-        stats_path: PathBuf::from("/tmp/myswitcher_test2/stats.json"),
-    };
-
-    let mut app = DaemonApp {
-        config: AppConfig::default(),
-        config_path: PathBuf::from("/tmp/myswitcher_test2/config.toml"),
-        paths,
-        engine: myswitcher_core::DecisionEngine::new(
-            EngineConfig::default(),
-            ExceptionSet::default(),
-            LearningStore::default(),
-        ),
-        stats: DaemonStats::default(),
-        auto_switch: true,
-        active_layout: Layout::EnUs,
-        backend_name: "test".to_string(),
-        last_error: None,
-    };
+    let mut app = create_test_app("myswitcher_test2");
 
     let initial_count = app.stats.snapshot().selected_text_conversions;
     let _ = convert_selected_text_auto(&mut app);
@@ -270,4 +219,40 @@ fn test_clipboard_helper_functions() {
     let _get_fn: fn() -> Option<String> = get_selection;
     let _set_fn: fn(&str) -> bool = set_selection;
     let _clear_fn: fn() -> bool = clear_selection;
+}
+
+fn create_test_app(prefix: &str) -> DaemonApp {
+    let paths = test_paths(prefix);
+    let _ = fs::remove_dir_all(&paths.config_dir);
+    let _ = fs::remove_dir_all(&paths.data_dir);
+    let _ = fs::remove_dir_all(&paths.state_dir);
+    fs::create_dir_all(&paths.config_dir).unwrap();
+    fs::create_dir_all(&paths.data_dir).unwrap();
+    fs::create_dir_all(&paths.state_dir).unwrap();
+    AppConfig::default().save(&paths.config_path).unwrap();
+
+    DaemonApp::load(paths.config_path.clone(), paths, DaemonStats::default())
+        .expect("test daemon app")
+}
+
+fn test_paths(prefix: &str) -> AppPaths {
+    let root = std::env::temp_dir().join(prefix);
+    let config_dir = root.join("config");
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    AppPaths {
+        portable_mode: false,
+        portable_root: None,
+        config_dir: config_dir.clone(),
+        data_dir: data_dir.clone(),
+        state_dir: state_dir.clone(),
+        log_dir: state_dir.join("logs"),
+        socket_path: state_dir.join("myswitcherd.sock"),
+        config_path: config_dir.join("config.toml"),
+        learning_path: data_dir.join("learning.json"),
+        stats_path: state_dir.join("stats.json"),
+        ml_model_path: data_dir.join("tiny_model.json"),
+        ml_feedback_path: data_dir.join("ml_feedback.json"),
+        crash_state_path: state_dir.join("crash_state.json"),
+    }
 }

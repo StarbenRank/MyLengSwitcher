@@ -26,6 +26,17 @@ find_gui() {
   return 1
 }
 
+show_info() {
+  message=$1
+  if command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "MySwitcher" --passivepopup "$message" 5 >/dev/null 2>&1 || true
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --info --no-wrap --text="$message" >/dev/null 2>&1 || true
+  else
+    printf '%s\n' "$message"
+  fi
+}
+
 show_error() {
   message=$1
   if command -v kdialog >/dev/null 2>&1; then
@@ -39,9 +50,31 @@ show_error() {
   fi
 }
 
+build_portable_binaries() {
+  if ! command -v cargo >/dev/null 2>&1; then
+    return 1
+  fi
+
+  if [ ! -f "$ROOT_DIR/Cargo.toml" ]; then
+    return 1
+  fi
+
+  show_info "MySwitcher binaries were not found. Building portable binaries, this may take a while."
+  (
+    cd "$ROOT_DIR"
+    cargo build -p myswitcher-gui -p myswitcher-daemon -p myswitcher-cli
+  )
+}
+
 GUI_BIN=$(find_gui || true)
 if [ -z "$GUI_BIN" ]; then
-  show_error "MySwitcher GUI binary was not found next to this launcher. Expected bin/myswitcher-gui or target/{release,debug}/myswitcher-gui."
+  if build_portable_binaries; then
+    GUI_BIN=$(find_gui || true)
+  fi
+fi
+
+if [ -z "$GUI_BIN" ]; then
+  show_error "MySwitcher GUI binary was not found next to this launcher, and automatic build did not produce it. Expected bin/myswitcher-gui or target/{release,debug}/myswitcher-gui."
   exit 1
 fi
 

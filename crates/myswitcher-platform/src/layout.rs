@@ -5,7 +5,8 @@ use myswitcher_config::{BackendConfig, BackendMode};
 use myswitcher_core::Layout;
 
 use crate::{
-    capabilities::{detect_session_type, is_kde_session, SessionType},
+    capabilities::{detect_session_type, is_gnome_session, is_kde_session, SessionType},
+    gnome::GnomeLayoutController,
     kde::KdeLayoutController,
     wayland::WaylandLayoutController,
     x11::X11LayoutController,
@@ -26,7 +27,7 @@ pub fn create_layout_controller(
 
     match preferred_mode {
         BackendMode::StdinDemo => Box::new(NoopLayoutController::default()),
-        BackendMode::X11 => {
+        BackendMode::X11 | BackendMode::X11Capture => {
             if x11_enabled {
                 Box::new(X11LayoutController::default())
             } else {
@@ -67,9 +68,15 @@ fn create_wayland_controller(backend: Option<&BackendConfig>) -> Box<dyn LayoutC
         .unwrap_or("org.kde.keyboard");
 
     let prefers_kde = matches!(wayland_method.as_str(), "auto" | "kde-dbus" | "kde_dbus");
+    let prefers_gnome = matches!(
+        wayland_method.as_str(),
+        "auto" | "gnome" | "gnome-gsettings"
+    );
 
     if is_kde_session() && prefers_kde {
         Box::new(KdeLayoutController::new(kde_service))
+    } else if is_gnome_session() && prefers_gnome {
+        Box::new(GnomeLayoutController::new())
     } else {
         Box::new(WaylandLayoutController::default())
     }
@@ -100,7 +107,7 @@ impl LayoutController for NoopLayoutController {
     }
 
     fn current_layout(&self) -> Result<Layout> {
-        Ok(self.current)
+        Ok(self.current.clone())
     }
 
     fn switch_to(&mut self, layout: Layout) -> Result<()> {

@@ -44,7 +44,7 @@ impl LayoutController for KdeLayoutController {
         let layouts = self.query_layouts()?;
         layouts
             .get(index)
-            .copied()
+            .cloned()
             .ok_or_else(|| anyhow!("kde layout index {index} is out of bounds"))
     }
 

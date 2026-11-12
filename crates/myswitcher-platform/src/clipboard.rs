@@ -22,6 +22,7 @@ enum ClipboardTarget {
 /// Clipboard backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardBackend {
+    Arboard,
     Xclip,
     Xsel,
     WlClipboard,
@@ -49,11 +50,17 @@ impl std::error::Error for ClipboardError {}
 
 impl ClipboardBackend {
     pub fn get_selection(self, timeout_ms: u64) -> ClipboardResult<String> {
-        self.read_target(ClipboardTarget::Primary, timeout_ms)
+        match self {
+            ClipboardBackend::Arboard => get_arboard_text(),
+            _ => self.read_target(ClipboardTarget::Primary, timeout_ms),
+        }
     }
 
     pub fn set_selection(self, text: &str) -> ClipboardResult<()> {
-        self.write_target(ClipboardTarget::Primary, text)
+        match self {
+            ClipboardBackend::Arboard => set_arboard_text(text),
+            _ => self.write_target(ClipboardTarget::Primary, text),
+        }
     }
 
     pub fn clear_selection(self) -> ClipboardResult<()> {
@@ -69,17 +76,28 @@ impl ClipboardBackend {
     }
 
     fn read_target(self, target: ClipboardTarget, timeout_ms: u64) -> ClipboardResult<String> {
-        let (command, args) = self.read_command(target);
-        run_read_command(command, &args, timeout_ms)
+        match self {
+            ClipboardBackend::Arboard => get_arboard_text(),
+            _ => {
+                let (command, args) = self.read_command(target);
+                run_read_command(command, &args, timeout_ms)
+            }
+        }
     }
 
     fn write_target(self, target: ClipboardTarget, text: &str) -> ClipboardResult<()> {
-        let (command, args) = self.write_command(target);
-        run_write_command(command, &args, text)
+        match self {
+            ClipboardBackend::Arboard => set_arboard_text(text),
+            _ => {
+                let (command, args) = self.write_command(target);
+                run_write_command(command, &args, text)
+            }
+        }
     }
 
     fn read_command(self, target: ClipboardTarget) -> (&'static str, Vec<&'static str>) {
         match (self, target) {
+            (ClipboardBackend::Arboard, _) => ("", vec![]),
             (ClipboardBackend::Xclip, ClipboardTarget::Primary) => {
                 ("xclip", vec!["-o", "-selection", "primary"])
             }
@@ -103,6 +121,7 @@ impl ClipboardBackend {
 
     fn write_command(self, target: ClipboardTarget) -> (&'static str, Vec<&'static str>) {
         match (self, target) {
+            (ClipboardBackend::Arboard, _) => ("", vec![]),
             (ClipboardBackend::Xclip, ClipboardTarget::Primary) => {
                 ("xclip", vec!["-i", "-selection", "primary"])
             }
@@ -124,6 +143,7 @@ impl ClipboardBackend {
 
     fn is_available(self) -> bool {
         match self {
+            ClipboardBackend::Arboard => arboard_available(),
             ClipboardBackend::Xclip => command_exists("xclip"),
             ClipboardBackend::Xsel => command_exists("xsel"),
             ClipboardBackend::WlClipboard => {
@@ -133,7 +153,30 @@ impl ClipboardBackend {
     }
 }
 
+fn arboard_available() -> bool {
+    arboard::Clipboard::new().is_ok()
+}
+
+fn get_arboard_text() -> ClipboardResult<String> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|error| ClipboardError::CommandFailed(format!("arboard: {error}")))?;
+    clipboard
+        .get_text()
+        .map_err(|error| ClipboardError::CommandFailed(format!("arboard get_text: {error}")))
+}
+
+fn set_arboard_text(text: &str) -> ClipboardResult<()> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|error| ClipboardError::CommandFailed(format!("arboard: {error}")))?;
+    clipboard
+        .set_text(text)
+        .map_err(|error| ClipboardError::CommandFailed(format!("arboard set_text: {error}")))
+}
+
 pub fn get_clipboard_backend() -> Option<ClipboardBackend> {
+    if ClipboardBackend::Arboard.is_available() {
+        return Some(ClipboardBackend::Arboard);
+    }
     if ClipboardBackend::Xclip.is_available() {
         return Some(ClipboardBackend::Xclip);
     }
@@ -315,6 +358,7 @@ mod tests {
                         ClipboardBackend::Xclip
                             | ClipboardBackend::Xsel
                             | ClipboardBackend::WlClipboard
+                            | ClipboardBackend::Arboard
                     )
                 )
         );

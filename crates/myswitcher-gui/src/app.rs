@@ -8,32 +8,124 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context, Result};
+use crate::settings;
+use crate::theme::{self, Palette};
+use crate::tray::{self, TrayAction};
 use eframe::egui::{self, Color32, RichText, Stroke};
-use myswitcher_config::{AppConfig, AppPaths, BackendMode, UiLanguage};
+use myswitcher_config::{AppConfig, AppPaths, BackendMode, GuiTheme, UiLanguage};
+use myswitcher_core::{UserRule, UserRuleTarget};
 use myswitcher_ipc::{request, ClientRequest, DaemonResponse, DaemonStatus, StatsSnapshot};
 use myswitcher_platform::{probe_platform, PlatformDiagnostics, SupportLevel};
 use tokio::runtime::Runtime;
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    Icon, TrayIcon, TrayIconBuilder,
+};
 
 const SERVICE_NAME: &str = "myswitcherd.service";
 
-// Цветовая палитра
-const BG: Color32 = Color32::from_rgb(244, 239, 231);
-const CARD: Color32 = Color32::from_rgb(255, 252, 248);
-const BORDER: Color32 = Color32::from_rgb(216, 223, 228);
-const INK: Color32 = Color32::from_rgb(36, 49, 61);
-const MUTED: Color32 = Color32::from_rgb(104, 116, 129);
-const BLUE: Color32 = Color32::from_rgb(42, 84, 130);
-const BLUE_SOFT: Color32 = Color32::from_rgb(226, 236, 248);
-const ORANGE: Color32 = Color32::from_rgb(196, 97, 52);
-const GREEN: Color32 = Color32::from_rgb(58, 126, 88);
-const RED: Color32 = Color32::from_rgb(196, 52, 52);
+/// T4.3: single-instance флаг GUI-процесса — процесс уже порождал демона.
+/// Пока подпроцесс жив или флаг не сброшен его смертью, повторные попытки
+/// не плодят второй копии демона из этого же процесса.
+static GUI_SPAWNED_DAEMON: AtomicBool = AtomicBool::new(false);
+
+/// T4.3: можно ли этому GUI-процессу породить подпроцесс демона. Живой
+/// демон на сокете (`daemon_alive`) делает старт не нужным — GUI просто
+/// подключается; поднятый single-instance флаг запрещает второй подпроцесс.
+fn may_spawn_daemon(spawn_flag: bool, daemon_alive: bool) -> bool {
+    !daemon_alive && !spawn_flag
+}
+
+/// Иконка круглой кнопки главного окна. Все иконки рисуются painter'ом:
+/// unicode-глифы (✓ ⬆ 👾), отсутствующие в дефолтном шрифте egui,
+/// рендерились «tofu»-квадратами (сеанс 2026-11-06).
+enum CircleIcon {
+    /// «Ā» — фирменный знак автопереключения (A + макрон-черта).
+    Auto,
+    /// Стрелка вверх — Single Shift.
+    SingleShift,
+    /// «i» — информация/настройки.
+    Info,
+}
+
+/// Круглая кнопка в стиле Caramba Classic: обводка (зелёная при активном
+/// состоянии, серая при выключенном), иконка painter'ом внутри.
+fn circle_button(
+    ui: &mut egui::Ui,
+    radius: f32,
+    icon: CircleIcon,
+    active: bool,
+    palette: Palette,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(radius * 2.0, radius * 2.0), egui::Sense::click());
+    let stroke_color = if active { palette.icon_green } else { palette.muted };
+    let stroke = Stroke::new(2.5_f32, stroke_color);
+    let visuals = &ui.style().visuals;
+    let fill = if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    ui.painter().add(egui::epaint::CircleShape {
+        center: rect.center(),
+        radius,
+        fill,
+        stroke,
+    });
+
+    let c = rect.center();
+    match icon {
+        CircleIcon::Auto => {
+            // «A» + макрон-линия сверху (глиф «Ā» может отсутствовать в шрифте).
+            ui.painter().text(
+                egui::pos2(c.x, c.y + radius * 0.14),
+                egui::Align2::CENTER_CENTER,
+                "A",
+                egui::FontId::proportional(radius * 0.95),
+                stroke_color,
+            );
+            let bar_w = radius * 0.5;
+            let bar_y = c.y - radius * 0.42;
+            ui.painter()
+                .line_segment([egui::pos2(c.x - bar_w, bar_y), egui::pos2(c.x + bar_w, bar_y)], stroke);
+        }
+        CircleIcon::SingleShift => {
+            let tip = egui::pos2(c.x, c.y - radius * 0.45);
+            let tail = egui::pos2(c.x, c.y + radius * 0.5);
+            ui.painter().line_segment([tip, tail], stroke);
+            let half = radius * 0.32;
+            ui.painter()
+                .line_segment([egui::pos2(c.x - half, c.y - radius * 0.08), tip], stroke);
+            ui.painter()
+                .line_segment([egui::pos2(c.x + half, c.y - radius * 0.08), tip], stroke);
+        }
+        CircleIcon::Info => {
+            ui.painter().text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "i",
+                egui::FontId::proportional(radius * 1.05),
+                stroke_color,
+            );
+        }
+    }
+    response
+}
+
+/// Строка легенды хоткеев: жирный ключ + обычное описание.
+fn legend_row(ui: &mut egui::Ui, palette: Palette, key: &str, rest: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(key).size(15.0).strong().color(palette.ink));
+        ui.label(RichText::new(rest).size(15.0).color(palette.ink));
+    });
+}
 
 /// Режим отображения GUI
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum GuiMode {
     #[default]
-    Simple, // Простой режим - главное меню
+    About, // Окно "о программе" в стиле Caramba
     Settings, // Расширенный режим - настройки
 }
 
@@ -64,6 +156,14 @@ impl InstallInProgress {
     }
 }
 
+/// T3.4: хендлы чекбоксов tray-меню — нужны, чтобы галочки отображали
+/// актуальное состояние конфига (см. `sync_tray_checks`).
+struct TrayHandles {
+    auto: CheckMenuItem,
+    sounds: CheckMenuItem,
+    notifications: CheckMenuItem,
+}
+
 pub struct MySwitcherGui {
     runtime: Runtime,
     paths: AppPaths,
@@ -79,7 +179,19 @@ pub struct MySwitcherGui {
     udev_status: UdevStatus,
     service_status: ServiceStatus,
     install_in_progress: InstallInProgress,
+    // T3.2: буферы редакторов настроек и кеш списка правил пользователя.
+    new_exception_app: String,
+    new_rule_word: String,
+    new_rule_target: UserRuleTarget,
+    user_rules: Option<Vec<UserRule>>,
     _tray: Option<TrayIcon>,
+    tray_menu: Option<TrayHandles>,
+    daemon_process: Option<std::process::Child>,
+    last_status_refresh: Option<std::time::Instant>,
+    /// T3.4: кеш системной тёмной темы — `gsettings` опрашивается раз в 5 с,
+    /// а не на каждый кадр (актуально только при `gui.theme = system`).
+    system_dark: bool,
+    system_dark_refreshed: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -111,7 +223,7 @@ impl MySwitcherGui {
             config_path,
             socket_path,
             config,
-            gui_mode: GuiMode::Simple,
+            gui_mode: GuiMode::About,
             daemon_status: None,
             local_platform,
             stats_snapshot: None,
@@ -120,14 +232,44 @@ impl MySwitcherGui {
             udev_status: UdevStatus::default(),
             service_status: ServiceStatus::default(),
             install_in_progress: InstallInProgress::new(),
-            _tray: init_tray().ok(),
+            new_exception_app: String::new(),
+            new_rule_word: String::new(),
+            new_rule_target: UserRuleTarget::Ru,
+            user_rules: None,
+            _tray: None,
+            tray_menu: None,
+            daemon_process: None,
+            last_status_refresh: None,
+            system_dark: theme::detect_system_dark(),
+            system_dark_refreshed: Some(std::time::Instant::now()),
         };
+
+        // T3.4: tray-меню с тумблерами; недоступность tray (headless-сессия)
+        // не мешает работе окна настроек.
+        if let Ok((icon, handles)) = init_tray(gui.config.gui.language, &gui.config) {
+            gui._tray = Some(icon);
+            gui.tray_menu = Some(handles);
+        }
 
         // Проверка статуса при запуске
         gui.local_platform = probe_platform(gui.config.backend.mode, Some(&gui.config.backend));
         gui.refresh_setup_state();
         let _ = gui.refresh_status();
         let _ = gui.refresh_stats();
+
+        // Если демон не отвечает — запустить его автоматически. T4.3:
+        // при живом демоне GUI просто подключается (выше), а single-instance
+        // флаг не даёт процессу плодить подпроцессы демона.
+        if may_spawn_daemon(
+            GUI_SPAWNED_DAEMON.load(Ordering::SeqCst),
+            gui.daemon_status.is_some(),
+        ) {
+            gui.start_daemon_process();
+            // Дать демону время на старт и повторить попытку подключения
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let _ = gui.refresh_status();
+            let _ = gui.refresh_stats();
+        }
 
         // Проверка первого запуска
         gui.check_first_run();
@@ -520,11 +662,83 @@ impl MySwitcherGui {
     }
 
     /// Переключение режима GUI
-    fn toggle_mode(&mut self) {
+    fn toggle_mode(&mut self, ctx: &egui::Context) {
         self.gui_mode = match self.gui_mode {
-            GuiMode::Simple => GuiMode::Settings,
-            GuiMode::Settings => GuiMode::Simple,
+            GuiMode::About => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(980.0, 860.0)));
+                // T3.2: список правил пользователя тянем при входе в настройки.
+                self.user_rules = None;
+                let _ = self.refresh_user_rules();
+                GuiMode::Settings
+            }
+            GuiMode::Settings => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(520.0, 680.0)));
+                GuiMode::About
+            }
         };
+    }
+
+    /// Запустить демон в фоне (если он ещё не запущен)
+    fn start_daemon_process(&mut self) {
+        // Подпроцесс мог завершиться — try_wait забирает статус и освобождает
+        // слот вместе с single-instance флагом (иначе процесс навсегда считал
+        // бы демона порождённым и не смог бы его перезапустить).
+        if let Some(child) = self.daemon_process.as_mut() {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => {
+                    self.daemon_process = None;
+                    GUI_SPAWNED_DAEMON.store(false, Ordering::SeqCst);
+                }
+                // Подпроцесс ещё жив — второй не плодим.
+                Ok(None) => return,
+            }
+        }
+        // T4.3: single-instance флаг процесса + проверка живого демона
+        // (при живом демоне GUI просто подключается).
+        if !may_spawn_daemon(
+            GUI_SPAWNED_DAEMON.load(Ordering::SeqCst),
+            self.daemon_status.is_some(),
+        ) {
+            return;
+        }
+        GUI_SPAWNED_DAEMON.store(true, Ordering::SeqCst);
+        match detect_daemon_executable() {
+            Ok(daemon_path) => {
+                match std::process::Command::new(&daemon_path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => {
+                        self.daemon_process = Some(child);
+                        self.message = loc(
+                            self.config.gui.language,
+                            "Daemon started",
+                            "Демон запущен",
+                        )
+                        .to_string();
+                        self.message_type = MessageType::Success;
+                    }
+                    Err(error) => {
+                        GUI_SPAWNED_DAEMON.store(false, Ordering::SeqCst);
+                        self.message = format!(
+                            "{}: {error}",
+                            loc(self.config.gui.language, "Failed to start daemon", "Не удалось запустить демон")
+                        );
+                        self.message_type = MessageType::Error;
+                    }
+                }
+            }
+            Err(error) => {
+                GUI_SPAWNED_DAEMON.store(false, Ordering::SeqCst);
+                self.message = format!(
+                    "{}: {error}",
+                    loc(self.config.gui.language, "Daemon not found", "Демон не найден")
+                );
+                self.message_type = MessageType::Error;
+            }
+        }
     }
 
     /// Переключение языка
@@ -573,40 +787,38 @@ impl MySwitcherGui {
                 self.message_type = MessageType::Error;
             }
         }
+        // Тумблеры tray-меню должны отражать новое состояние конфига.
+        self.sync_tray_checks();
     }
 
-    /// Переключение Auto Switch
-    fn toggle_auto_switch(&mut self) {
-        self.config.general.auto_switch = !self.config.general.auto_switch;
-        let _ = self.config.save(&self.config_path);
+    /// T3.4: выбор темы GUI (настройка только GUI, ReloadConfig не нужен).
+    fn set_theme(&mut self, selected: GuiTheme) {
+        if self.config.gui.theme == selected {
+            return;
+        }
 
-        let lang = self.config.gui.language;
-        self.message = loc_owned(
-            lang,
-            format!(
-                "Auto Switch {}",
-                if self.config.general.auto_switch {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            ),
-            format!(
-                "Автопереключение {}",
-                if self.config.general.auto_switch {
-                    "включено"
-                } else {
-                    "выключено"
-                }
-            ),
-        );
-        self.message_type = MessageType::Success;
-
-        // Уведомить демон
-        let _ = self
-            .runtime
-            .block_on(request(&self.socket_path, &ClientRequest::ReloadConfig));
+        self.config.gui.theme = selected;
+        match self.config.save(&self.config_path) {
+            Ok(()) => {
+                self.message = loc_owned(
+                    self.config.gui.language,
+                    "Theme saved.".to_string(),
+                    "Тема сохранена.".to_string(),
+                );
+                self.message_type = MessageType::Success;
+            }
+            Err(error) => {
+                self.message = loc_owned(
+                    self.config.gui.language,
+                    format!("Failed to save theme: {error:#}"),
+                    format!("Не удалось сохранить тему: {error:#}"),
+                );
+                self.message_type = MessageType::Error;
+            }
+        }
     }
+
+
 
     /// Обновление статуса демона
     fn refresh_status(&mut self) -> Result<()> {
@@ -633,8 +845,96 @@ impl MySwitcherGui {
         Ok(())
     }
 
-    /// Рендеринг верхнего бара
-    fn render_top_bar(&mut self, ctx: &egui::Context) {
+    /// T3.2: обновить кеш списка правил пользователя (IPC UserRuleList).
+    fn refresh_user_rules(&mut self) -> Result<()> {
+        let response = self
+            .runtime
+            .block_on(request(&self.socket_path, &ClientRequest::UserRuleList))?;
+
+        if let DaemonResponse::UserRules(rules) = response {
+            self.user_rules = Some(rules);
+        }
+        Ok(())
+    }
+
+    /// T3.2: добавить правило пользователя через IPC (демон сам пишет
+    /// user_rules.json и применяет правило к движку — см. app.rs T2.3).
+    fn add_user_rule(&mut self) {
+        let lang = self.config.gui.language;
+        let Some(word) = settings::normalize_rule_word(&self.new_rule_word) else {
+            self.message = loc(
+                lang,
+                "Rule word must not be empty.",
+                "Слово правила не может быть пустым.",
+            )
+            .to_string();
+            self.message_type = MessageType::Error;
+            return;
+        };
+
+        let response = self.runtime.block_on(request(
+            &self.socket_path,
+            &ClientRequest::UserRuleAdd {
+                word,
+                target: self.new_rule_target,
+            },
+        ));
+        match response {
+            Ok(DaemonResponse::UserRuleAdded { .. }) => {
+                self.new_rule_word.clear();
+                self.message = loc(lang, "Rule added.", "Правило добавлено.").to_string();
+                self.message_type = MessageType::Success;
+            }
+            Ok(DaemonResponse::Error { message }) => {
+                self.message = message;
+                self.message_type = MessageType::Error;
+            }
+            Err(error) => {
+                self.message = error.to_string();
+                self.message_type = MessageType::Error;
+            }
+            _ => {}
+        }
+        if let Err(error) = self.refresh_user_rules() {
+            self.message = error.to_string();
+            self.message_type = MessageType::Error;
+        }
+    }
+
+    /// T3.2: удалить правило пользователя через IPC.
+    fn remove_user_rule(&mut self, word: &str) {
+        let lang = self.config.gui.language;
+        let response = self.runtime.block_on(request(
+            &self.socket_path,
+            &ClientRequest::UserRuleRemove {
+                word: word.to_string(),
+            },
+        ));
+        match response {
+            Ok(DaemonResponse::UserRuleRemoved { .. }) => {
+                self.message = loc(lang, "Rule removed.", "Правило удалено.").to_string();
+                self.message_type = MessageType::Success;
+            }
+            Ok(DaemonResponse::Error { message }) => {
+                self.message = message;
+                self.message_type = MessageType::Error;
+            }
+            Err(error) => {
+                self.message = error.to_string();
+                self.message_type = MessageType::Error;
+            }
+            _ => {}
+        }
+        if let Err(error) = self.refresh_user_rules() {
+            self.message = error.to_string();
+            self.message_type = MessageType::Error;
+        }
+    }
+
+    /// Рендеринг верхнего бара настроек: заголовок и текстовая кнопка «Назад»
+    /// (unicode-стрелки «✕ ← ⚙» рендерились tofu — заменены текстом и
+    /// системными декорациями: закрытие делает титлбар композитора).
+    fn render_top_bar(&mut self, ctx: &egui::Context, palette: Palette) {
         let lang = self.config.gui.language;
         egui::TopBottomPanel::top("top_bar")
             .exact_height(64.0)
@@ -642,7 +942,12 @@ impl MySwitcherGui {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("MySwitcher").size(24.0).strong().color(INK));
+                        ui.label(
+                            RichText::new("MySwitcher")
+                                .size(24.0)
+                                .strong()
+                                .color(palette.ink),
+                        );
                         ui.label(
                             RichText::new(loc(
                                 lang,
@@ -650,334 +955,257 @@ impl MySwitcherGui {
                                 "Умное переключение раскладки",
                             ))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(palette.muted),
                         );
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Кнопка возврата из настроек
-                        if self.gui_mode == GuiMode::Settings {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("←").size(20.0).color(Color32::WHITE),
-                                    )
-                                    .fill(BLUE)
-                                    .min_size(egui::vec2(40.0, 32.0)),
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(loc(lang, "Back", "Назад")).size(15.0),
                                 )
-                                .clicked()
-                            {
-                                self.toggle_mode();
-                            }
-                            ui.add_space(8.0);
+                                .min_size(egui::vec2(90.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            self.toggle_mode(ctx);
                         }
-
-                        // Переключатель языка
-                        render_language_switch(ui, lang, &mut |target| self.set_language(target));
                         ui.add_space(12.0);
+                    });
+                });
+            });
+    }
 
-                        // Кнопка настроек (только в простом режиме)
-                        if self.gui_mode == GuiMode::Simple {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("⚙").size(20.0).color(Color32::WHITE),
-                                    )
-                                    .fill(MUTED)
-                                    .min_size(egui::vec2(40.0, 32.0)),
-                                )
-                                .clicked()
-                            {
-                                self.toggle_mode();
-                            }
-                            ui.add_space(8.0);
+    /// Зелёный брендовый баннер в стиле Caramba Classic: имя программы
+    /// жирным чёрным по центру. Перетаскивание окна делает системный титлбар
+    /// (декорации включены в main.rs) — кастомный drag удалён: он захватывал
+    /// окно композитором по простому клику (KDE Wayland, сеанс 2026-11-06).
+    fn render_brand_banner(&self, ctx: &egui::Context, palette: Palette) {
+        egui::TopBottomPanel::top("brand_banner")
+            .exact_height(110.0)
+            .frame(egui::Frame::new().fill(palette.brand_header))
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(32.0);
+                    ui.label(
+                        RichText::new("MYSWITCHER")
+                            .size(34.0)
+                            .strong()
+                            .color(palette.header_text),
+                    );
+                });
+            });
+    }
+
+    /// Footer: версия слева, «Настройки» справа (вход в расширенный режим).
+    fn render_about_footer(&mut self, ctx: &egui::Context, palette: Palette) {
+        let lang = self.config.gui.language;
+        egui::TopBottomPanel::bottom("about_footer")
+            .exact_height(40.0)
+            .frame(egui::Frame::new().fill(palette.about_bg))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new(format!("v. {}", env!("CARGO_PKG_VERSION")))
+                            .size(13.0)
+                            .color(palette.muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(16.0);
+                        if ui
+                            .button(
+                                RichText::new(loc(lang, "SETTINGS", "НАСТРОЙКИ"))
+                                    .size(13.0)
+                                    .color(palette.blue)
+                                    .strong(),
+                            )
+                            .clicked()
+                        {
+                            self.toggle_mode(ctx);
                         }
                     });
                 });
             });
     }
 
-    /// Рендеринг простого режима
-    fn render_simple_mode(&mut self, ui: &mut egui::Ui) {
+    /// Рендеринг about-окна в стиле Caramba Classic: три круглые кнопки,
+    /// легенда хоткеев с чекбоксом автопереключения, статус демона.
+    /// Все иконки рисуются painter'ом — unicode-глифы (✓ ⬆ 👾 🟢), которых
+    /// нет в дефолтном шрифте egui, рендерились «tofu»-квадратами.
+    fn render_about_mode(&mut self, ui: &mut egui::Ui, palette: Palette) {
         let lang = self.config.gui.language;
+        ui.vertical_centered(|ui| {
+            ui.add_space(30.0);
 
-        ui.add_space(24.0);
+            // Три круглые кнопки в ряд (как в Caramba Classic): настоящие
+            // кликабельные кнопки, состояние — цветом обводки.
+            ui.horizontal(|ui| {
+                let slot = 130.0_f32;
+                let available = ui.available_width();
+                let spacing = ((available - 3.0 * slot) / 4.0).max(8.0);
 
-        // Карточка Auto Switch
-        card(ui, "", "", |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(12.0);
+                ui.add_space(spacing);
 
-                // Индикатор статуса
-                let (_status_color, _status_text) = if self.config.general.auto_switch {
-                    (GREEN, loc(lang, "ON", "ВКЛ"))
-                } else {
-                    (ORANGE, loc(lang, "OFF", "ВЫКЛ"))
-                };
-
-                ui.label(RichText::new("🟢").size(32.0).color(
-                    if self.config.general.auto_switch {
-                        GREEN
-                    } else {
-                        MUTED
-                    },
-                ));
-
-                ui.label(
-                    RichText::new(loc(lang, "Auto Switch", "Автопереключение"))
-                        .size(22.0)
-                        .strong()
-                        .color(INK),
-                );
-
-                ui.add_space(16.0);
-
-                // Переключатель ВКЛ/ВЫКЛ
-                ui.horizontal(|ui| {
-                    // Кнопка ВКЛ
-                    let btn_vkl = egui::Button::new(
-                        RichText::new(loc(lang, "ON", "ВКЛ"))
-                            .size(16.0)
-                            .strong()
-                            .color(if self.config.general.auto_switch {
-                                Color32::WHITE
-                            } else {
-                                INK
-                            }),
-                    )
-                    .fill(if self.config.general.auto_switch {
-                        GREEN
-                    } else {
-                        CARD
-                    })
-                    .stroke(Stroke::new(
-                        2.0,
-                        if self.config.general.auto_switch {
-                            GREEN
-                        } else {
-                            BORDER
-                        },
-                    ))
-                    .min_size(egui::vec2(100.0, 44.0));
-
-                    if ui.add(btn_vkl).clicked() {
-                        if !self.config.general.auto_switch {
-                            self.toggle_auto_switch();
+                // Автопереключение — тумблер auto_switch (тот же IPC-путь,
+                // что и tray-меню: демон сам сохраняет конфиг).
+                ui.vertical(|ui| {
+                    ui.set_min_width(slot);
+                    ui.vertical_centered(|ui| {
+                        let auto_on = self.config.general.auto_switch;
+                        if circle_button(ui, 34.0, CircleIcon::Auto, auto_on, palette).clicked() {
+                            self.handle_tray_event(ui.ctx(), Some(TrayAction::ToggleAutoSwitch));
                         }
-                    }
-
-                    // Кнопка ВЫКЛ
-                    let btn_vykl = egui::Button::new(
-                        RichText::new(loc(lang, "OFF", "ВЫКЛ"))
-                            .size(16.0)
-                            .strong()
-                            .color(if !self.config.general.auto_switch {
-                                Color32::WHITE
-                            } else {
-                                INK
-                            }),
-                    )
-                    .fill(if !self.config.general.auto_switch {
-                        ORANGE
-                    } else {
-                        CARD
-                    })
-                    .stroke(Stroke::new(
-                        2.0,
-                        if !self.config.general.auto_switch {
-                            ORANGE
-                        } else {
-                            BORDER
-                        },
-                    ))
-                    .min_size(egui::vec2(100.0, 44.0));
-
-                    if ui.add(btn_vykl).clicked() {
-                        if self.config.general.auto_switch {
-                            self.toggle_auto_switch();
-                        }
-                    }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(loc(lang, "Auto switching", "Автопереключение"))
+                                .size(13.0)
+                                .color(if auto_on { palette.ink } else { palette.muted }),
+                        );
+                    });
                 });
 
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(loc(
+                ui.add_space(spacing);
+
+                // Single Shift — тумблер features.singleshift (правка конфига
+                // + ReloadConfig, как тумблеры звука/уведомлений в tray).
+                ui.vertical(|ui| {
+                    ui.set_min_width(slot);
+                    ui.vertical_centered(|ui| {
+                        let single_on = self.config.features.singleshift;
+                        if circle_button(ui, 34.0, CircleIcon::SingleShift, single_on, palette)
+                            .clicked()
+                        {
+                            self.config.features.singleshift = !single_on;
+                            self.save_config_and_reload(
+                                "Single Shift setting saved.",
+                                "Настройка Single Shift сохранена.",
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Single Shift")
+                                .size(13.0)
+                                .color(if single_on { palette.ink } else { palette.muted }),
+                        );
+                    });
+                });
+
+                ui.add_space(spacing);
+
+                // Настройки — переход в расширенный режим.
+                ui.vertical(|ui| {
+                    ui.set_min_width(slot);
+                    ui.vertical_centered(|ui| {
+                        if circle_button(ui, 34.0, CircleIcon::Info, true, palette).clicked() {
+                            self.toggle_mode(ui.ctx());
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(loc(lang, "Settings", "Настройки"))
+                                .size(13.0)
+                                .color(palette.ink),
+                        );
+                    });
+                });
+            });
+
+            ui.add_space(30.0);
+
+            // Легенда хоткеев в стиле Caramba: жирный ключ + описание.
+            ui.vertical(|ui| {
+                ui.set_max_width(460.0);
+                legend_row(
+                    ui,
+                    palette,
+                    "Double Shift",
+                    loc(
                         lang,
-                        "Automatically switch keyboard layout when you type",
-                        "Автоматически переключать раскладку при вводе",
-                    ))
-                    .size(13.0)
-                    .color(MUTED),
+                        " — switch word or selection",
+                        " — переключить слово или выделение",
+                    ),
                 );
-            });
-        });
-
-        ui.add_space(16.0);
-
-        // Карточки горячих клавиш
-        ui.columns(2, |columns| {
-            // Double Shift
-            card(&mut columns[0], "", "", |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("⌨").size(28.0));
-                    ui.add_space(8.0);
+                let layout_key = if self.config.features.singleshift {
+                    "Single Shift".to_string()
+                } else {
+                    format!("Single Shift ({})", self.config.hotkeys.switch_layout)
+                };
+                legend_row(
+                    ui,
+                    palette,
+                    &layout_key,
+                    loc(lang, " — change keyboard layout", " — поменять раскладку клавиатуры"),
+                );
+                ui.add_space(6.0);
+                // Чекбокс автопереключения (клик — тот же IPC-путь tray).
+                ui.horizontal(|ui| {
+                    let mut checked = self.config.general.auto_switch;
+                    if ui
+                        .add(egui::Checkbox::without_text(&mut checked))
+                        .changed()
+                    {
+                        self.handle_tray_event(ui.ctx(), Some(TrayAction::ToggleAutoSwitch));
+                    }
                     ui.label(
-                        RichText::new(loc(lang, "Double Shift", "Double Shift"))
-                            .size(16.0)
-                            .strong()
-                            .color(INK),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(loc(
-                            lang,
-                            "Convert last word",
-                            "Конвертировать последнее слово",
+                        RichText::new(format!(
+                            "{}{}",
+                            self.config.hotkeys.toggle_auto,
+                            loc(
+                                lang,
+                                " — switch auto switching on/off",
+                                " — вкл/выключить автопереключение"
+                            )
                         ))
-                        .size(12.0)
-                        .color(MUTED),
+                        .size(15.0)
+                        .color(palette.ink),
                     );
                 });
             });
 
-            // Single Shift
-            card(&mut columns[1], "", "", |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("⇧").size(28.0));
+            ui.add_space(26.0);
+
+            // Статус демона: точка-кружок (painter) + текст + кнопка запуска.
+            let daemon_running = self.daemon_status.is_some();
+            ui.horizontal(|ui| {
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                ui.painter().add(egui::epaint::CircleShape {
+                    center: dot_rect.center(),
+                    radius: 6.0,
+                    fill: if daemon_running { palette.green } else { palette.red },
+                    stroke: Stroke::NONE,
+                });
+                ui.label(
+                    RichText::new(if daemon_running {
+                        loc(lang, "Daemon running", "Демон запущен")
+                    } else {
+                        loc(lang, "Daemon stopped", "Демон остановлен")
+                    })
+                    .size(13.0)
+                    .color(palette.muted),
+                );
+                if !daemon_running {
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(loc(lang, "Single Shift", "Single Shift"))
-                            .size(16.0)
-                            .strong()
-                            .color(INK),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(loc(lang, "Fix word case", "Исправить регистр слова"))
-                            .size(12.0)
-                            .color(MUTED),
-                    );
-                });
+                    if ui
+                        .button(
+                            RichText::new(loc(lang, "Start", "Запустить"))
+                                .size(13.0)
+                                .color(palette.blue),
+                        )
+                        .clicked()
+                    {
+                        self.start_daemon_process();
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        let _ = self.refresh_status();
+                    }
+                }
             });
-        });
-
-        ui.add_space(24.0);
-
-        let runtime = self
-            .daemon_status
-            .as_ref()
-            .map(|status| &status.platform)
-            .unwrap_or(&self.local_platform);
-        card(
-            ui,
-            loc(lang, "Runtime", "Режим работы"),
-            loc(
-                lang,
-                "Actual backend capabilities on this machine",
-                "Реальные возможности backend’а на этой машине",
-            ),
-            |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {}",
-                        loc(lang, "Backend", "Backend"),
-                        runtime.backend.backend_name
-                    ))
-                    .size(14.0)
-                    .color(INK),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {}",
-                        loc(lang, "Support", "Поддержка"),
-                        support_level_label(lang, runtime.backend.support_level)
-                    ))
-                    .size(14.0)
-                    .color(INK),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {:?}",
-                        loc(lang, "Session", "Сессия"),
-                        runtime.session_type
-                    ))
-                    .size(13.0)
-                    .color(MUTED),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {}",
-                        loc(lang, "Clipboard", "Буфер обмена"),
-                        if runtime.clipboard.available {
-                            runtime
-                                .clipboard
-                                .backend
-                                .clone()
-                                .unwrap_or_else(|| "available".to_string())
-                        } else {
-                            loc(lang, "unavailable", "недоступен").to_string()
-                        }
-                    ))
-                    .size(13.0)
-                    .color(MUTED),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {}",
-                        loc(lang, "Portable Mode", "Portable mode"),
-                        bool_word(lang, self.paths.portable_mode)
-                    ))
-                    .size(13.0)
-                    .color(MUTED),
-                );
-            },
-        );
-
-        ui.add_space(24.0);
-
-        // Нижние кнопки
-        ui.horizontal_centered(|ui| {
-            // Кнопка Настройки
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(loc(lang, "⚙ Settings", "⚙ Настройки"))
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(BLUE)
-                    .min_size(egui::vec2(140.0, 44.0)),
-                )
-                .clicked()
-            {
-                self.toggle_mode();
-            }
-
-            ui.add_space(16.0);
-
-            // Кнопка О программе
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(loc(lang, "ℹ About", "ℹ О программе"))
-                            .size(15.0)
-                            .strong()
-                            .color(INK),
-                    )
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.5, BORDER))
-                    .min_size(egui::vec2(140.0, 44.0)),
-                )
-                .clicked()
-            {
-                self.show_about_dialog();
-            }
         });
     }
 
     /// Рендеринг страницы настроек
-    fn render_settings_mode(&mut self, ui: &mut egui::Ui) {
+    fn render_settings_mode(&mut self, ui: &mut egui::Ui, palette: Palette) {
         let lang = self.config.gui.language;
 
         ui.add_space(16.0);
@@ -985,6 +1213,7 @@ impl MySwitcherGui {
         // Язык интерфейса
         card(
             ui,
+            palette,
             loc(lang, "Interface Language", "Язык интерфейса"),
             "",
             |ui| {
@@ -995,20 +1224,20 @@ impl MySwitcherGui {
                             if self.config.gui.language == UiLanguage::Russian {
                                 Color32::WHITE
                             } else {
-                                INK
+                                palette.ink
                             },
                         ))
                         .fill(if self.config.gui.language == UiLanguage::Russian {
-                            BLUE
+                            palette.blue
                         } else {
-                            CARD
+                            palette.card
                         })
                         .stroke(Stroke::new(
-                            2.0,
+                            2.0_f32,
                             if self.config.gui.language == UiLanguage::Russian {
-                                BLUE
+                                palette.blue
                             } else {
-                                BORDER
+                                palette.border
                             },
                         ))
                         .min_size(egui::vec2(120.0, 40.0));
@@ -1023,20 +1252,20 @@ impl MySwitcherGui {
                             if self.config.gui.language == UiLanguage::English {
                                 Color32::WHITE
                             } else {
-                                INK
+                                palette.ink
                             },
                         ))
                         .fill(if self.config.gui.language == UiLanguage::English {
-                            BLUE
+                            palette.blue
                         } else {
-                            CARD
+                            palette.card
                         })
                         .stroke(Stroke::new(
-                            2.0,
+                            2.0_f32,
                             if self.config.gui.language == UiLanguage::English {
-                                BLUE
+                                palette.blue
                             } else {
-                                BORDER
+                                palette.border
                             },
                         ))
                         .min_size(egui::vec2(120.0, 40.0));
@@ -1050,9 +1279,77 @@ impl MySwitcherGui {
 
         ui.add_space(12.0);
 
+        // T3.4: тема (system | dark | light)
+        card(
+            ui,
+            palette,
+            loc(lang, "Theme", "Тема"),
+            loc(
+                lang,
+                "\"System\" follows the desktop color scheme (gsettings).",
+                "\"Системная\" следует цветовой схеме окружения (gsettings).",
+            ),
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (theme, label) in [
+                        (
+                            GuiTheme::System,
+                            loc(lang, "System", "Системная"),
+                        ),
+                        (GuiTheme::Dark, loc(lang, "Dark", "Тёмная")),
+                        (GuiTheme::Light, loc(lang, "Light", "Светлая")),
+                    ] {
+                        let selected = self.config.gui.theme == theme;
+                        let button = egui::Button::new(
+                            RichText::new(label)
+                                .size(15.0)
+                                .strong()
+                                .color(if selected { Color32::WHITE } else { palette.ink }),
+                        )
+                        .fill(if selected {
+                            palette.blue
+                        } else {
+                            palette.card
+                        })
+                        .stroke(Stroke::new(
+                            2.0_f32,
+                            if selected {
+                                palette.blue
+                            } else {
+                                palette.border
+                            },
+                        ))
+                        .min_size(egui::vec2(110.0, 40.0));
+
+                        if ui.add(button).clicked() {
+                            self.set_theme(theme);
+                        }
+                    }
+                });
+            },
+        );
+
+        ui.add_space(12.0);
+
+        // T3.2: тумблеры фич
+        self.render_features_card(ui, palette);
+
+        ui.add_space(12.0);
+
+        // T3.2: редактор исключений приложений
+        self.render_exceptions_card(ui, palette);
+
+        ui.add_space(12.0);
+
+        // T3.2: редактор правил пользователя (IPC T2.3)
+        self.render_user_rules_card(ui, palette);
+
+        ui.add_space(12.0);
+
         // Автозапуск
         card(
             ui,
+            palette,
             loc(lang, "Autostart", "Автозапуск"),
             "",
             |ui| {
@@ -1088,7 +1385,7 @@ impl MySwitcherGui {
                         bool_word(lang, self.service_status.installed)
                     ))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -1097,7 +1394,7 @@ impl MySwitcherGui {
                         bool_word(lang, self.service_status.enabled)
                     ))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -1106,7 +1403,7 @@ impl MySwitcherGui {
                         bool_word(lang, self.service_status.running)
                     ))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
 
                 if self.service_status.enabled && self.udev_status.relogin_required {
@@ -1118,7 +1415,7 @@ impl MySwitcherGui {
                             "Сервис включён, но текущей сессии всё ещё нужен повторный вход, прежде чем full-access режим сможет стартовать.",
                         ))
                         .size(12.0)
-                        .color(ORANGE),
+                        .color(palette.orange),
                     );
                 }
             },
@@ -1129,6 +1426,7 @@ impl MySwitcherGui {
         // Установка udev rules
         card(
             ui,
+            palette,
             loc(lang, "Full Access Setup", "Настройка full access"),
             loc(
                 lang,
@@ -1146,11 +1444,19 @@ impl MySwitcherGui {
                     ui.horizontal(|ui| {
                         let (icon, icon_color, status_text) = if full_access_ready && clipboard_ready
                         {
-                            ("✅", GREEN, loc(lang, "Ready", "Готово"))
+                            ("✅", palette.green, loc(lang, "Ready", "Готово"))
                         } else if self.udev_status.relogin_required {
-                            ("⏳", ORANGE, loc(lang, "Re-login required", "Нужен повторный вход"))
+                            (
+                                "⏳",
+                                palette.orange,
+                                loc(lang, "Re-login required", "Нужен повторный вход"),
+                            )
                         } else {
-                            ("⚠️", ORANGE, loc(lang, "Setup required", "Требуется настройка"))
+                            (
+                                "⚠️",
+                                palette.orange,
+                                loc(lang, "Setup required", "Требуется настройка"),
+                            )
                         };
 
                         ui.label(RichText::new(icon).size(20.0));
@@ -1170,7 +1476,7 @@ impl MySwitcherGui {
                             bool_word(lang, self.local_platform.evdev_access)
                         ))
                         .size(13.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
                     ui.label(
                         RichText::new(format!(
@@ -1179,7 +1485,7 @@ impl MySwitcherGui {
                             bool_word(lang, self.local_platform.uinput_access)
                         ))
                         .size(13.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
                     ui.label(
                         RichText::new(format!(
@@ -1192,7 +1498,7 @@ impl MySwitcherGui {
                             bool_word(lang, clipboard_ready)
                         ))
                         .size(13.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
 
                     if !self.local_platform.clipboard.missing_tools.is_empty() {
@@ -1207,7 +1513,7 @@ impl MySwitcherGui {
                                 self.local_platform.clipboard.missing_tools.join(", ")
                             ))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(palette.muted),
                         );
                     }
 
@@ -1220,7 +1526,7 @@ impl MySwitcherGui {
                                 "Группа myswitcher уже настроена для вашей учётной записи. Выйдите из сеанса и войдите снова, чтобы эта сессия получила новые права на устройства.",
                             ))
                             .size(12.0)
-                            .color(ORANGE),
+                            .color(palette.orange),
                         );
                     }
 
@@ -1236,7 +1542,7 @@ impl MySwitcherGui {
                         .strong()
                         .color(Color32::WHITE),
                     )
-                    .fill(ORANGE)
+                    .fill(palette.orange)
                     .min_size(egui::vec2(220.0, 44.0));
 
                     if ui.add_enabled(!install_busy, full_access_btn).clicked() {
@@ -1286,7 +1592,7 @@ impl MySwitcherGui {
                             "One-click full-access устанавливает udev rules, включает поддержку uinput, добавляет вашу учётную запись в группу myswitcher, ставит clipboard tools, переключает backend в evdev и затем включает user service, когда это возможно.",
                         ))
                         .size(12.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
                     ui.label(
                         RichText::new(loc(
@@ -1295,7 +1601,7 @@ impl MySwitcherGui {
                             "(для привилегированной настройки требуется пароль администратора)",
                         ))
                         .size(12.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
 
                     if !self.udev_status.details.is_empty() {
@@ -1304,7 +1610,7 @@ impl MySwitcherGui {
                             egui::TextEdit::multiline(&mut details)
                                 .desired_rows(3)
                                 .font(egui::TextStyle::Monospace)
-                                .text_color(MUTED)
+                                .text_color(palette.muted)
                                 .interactive(false),
                         );
                     }
@@ -1316,6 +1622,7 @@ impl MySwitcherGui {
 
         card(
             ui,
+            palette,
             loc(lang, "Disable And Cleanup", "Отключение и очистка"),
             loc(
                 lang,
@@ -1332,7 +1639,7 @@ impl MySwitcherGui {
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .fill(ORANGE)
+                    .fill(palette.orange)
                     .min_size(egui::vec2(220.0, 42.0));
 
                     if ui.add_enabled(!busy, disable_btn).clicked() {
@@ -1340,16 +1647,12 @@ impl MySwitcherGui {
                     }
 
                     let uninstall_btn = egui::Button::new(
-                        RichText::new(loc(
-                            lang,
-                            "Remove All Traces",
-                            "Удалить все следы",
-                        ))
-                        .size(15.0)
-                        .strong()
-                        .color(Color32::WHITE),
+                        RichText::new(loc(lang, "Remove All Traces", "Удалить все следы"))
+                            .size(15.0)
+                            .strong()
+                            .color(Color32::WHITE),
                     )
-                    .fill(RED)
+                    .fill(palette.red)
                     .min_size(egui::vec2(220.0, 42.0));
 
                     if ui.add_enabled(!busy, uninstall_btn).clicked() {
@@ -1365,7 +1668,7 @@ impl MySwitcherGui {
                         "Отключить: выключает авто-режим и останавливает/выключает user service.",
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
                 ui.label(
                     RichText::new(loc(
@@ -1374,7 +1677,7 @@ impl MySwitcherGui {
                         "Удалить все следы: удаляет пользовательские данные/состояние/service-файлы и запускает привилегированную очистку udev/uinput/группы.",
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
             },
         );
@@ -1384,6 +1687,7 @@ impl MySwitcherGui {
         // Горячие клавиши
         card(
             ui,
+            palette,
             loc(lang, "Hotkeys", "Горячие клавиши"),
             "",
             |ui| {
@@ -1397,7 +1701,7 @@ impl MySwitcherGui {
                             "Исправить последнее слово:",
                         ))
                         .size(14.0)
-                        .color(INK),
+                        .color(palette.ink),
                     );
 
                     let hotkey = &mut self.config.hotkeys.convert_last_word;
@@ -1425,7 +1729,7 @@ impl MySwitcherGui {
                     ui.label(
                         RichText::new(loc(lang, "Convert Selection:", "Исправить выделение:"))
                             .size(14.0)
-                            .color(INK),
+                            .color(palette.ink),
                     );
 
                     let hotkey = &mut self.config.hotkeys.convert_selection;
@@ -1447,7 +1751,7 @@ impl MySwitcherGui {
                     ui.label(
                         RichText::new(loc(lang, "Toggle Auto:", "Переключить автоисправление:"))
                             .size(14.0)
-                            .color(INK),
+                            .color(palette.ink),
                     );
 
                     let hotkey = &mut self.config.hotkeys.toggle_auto;
@@ -1469,7 +1773,7 @@ impl MySwitcherGui {
                     ui.label(
                         RichText::new(loc(lang, "Switch Layout:", "Сменить раскладку:"))
                             .size(14.0)
-                            .color(INK),
+                            .color(palette.ink),
                     );
 
                     let hotkey = &mut self.config.hotkeys.switch_layout;
@@ -1496,6 +1800,7 @@ impl MySwitcherGui {
         // Статус демона
         card(
             ui,
+            palette,
             loc(lang, "Daemon Status", "Статус демона"),
             "",
             |ui| {
@@ -1506,9 +1811,9 @@ impl MySwitcherGui {
                     .unwrap_or(&self.local_platform);
                 ui.horizontal(|ui| {
                     let (icon, color, text) = if self.service_status.running {
-                        ("🟢", GREEN, loc(lang, "Running", "Запущен"))
+                        ("🟢", palette.green, loc(lang, "Running", "Запущен"))
                     } else {
-                        ("🔴", RED, loc(lang, "Stopped", "Остановлен"))
+                        ("🔴", palette.red, loc(lang, "Stopped", "Остановлен"))
                     };
 
                     ui.label(RichText::new(icon).size(20.0));
@@ -1523,7 +1828,7 @@ impl MySwitcherGui {
                         runtime.backend.backend_name
                     ))
                     .size(13.0)
-                    .color(INK),
+                    .color(palette.ink),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -1532,7 +1837,7 @@ impl MySwitcherGui {
                         support_level_label(lang, runtime.backend.support_level)
                     ))
                     .size(13.0)
-                    .color(INK),
+                    .color(palette.ink),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -1541,7 +1846,7 @@ impl MySwitcherGui {
                         runtime.session_type
                     ))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -1550,20 +1855,20 @@ impl MySwitcherGui {
                         runtime.clipboard.details
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
                 if !runtime.backend.notes.is_empty() {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(runtime.backend.notes.join(" • "))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(palette.muted),
                     );
                 }
                 if let Some(status) = &self.daemon_status {
                     if let Some(error) = &status.last_error {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(error).size(12.0).color(RED));
+                        ui.label(RichText::new(error).size(12.0).color(palette.red));
                     }
                     ui.label(
                         RichText::new(format!(
@@ -1572,7 +1877,7 @@ impl MySwitcherGui {
                             bool_word(lang, status.portable_mode)
                         ))
                         .size(12.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
                 } else {
                     ui.label(
@@ -1582,24 +1887,225 @@ impl MySwitcherGui {
                             "Демон не запущен; показана локальная диагностика GUI.",
                         ))
                         .size(12.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                     );
                 }
             },
         );
     }
 
-    /// Показать диалог О программе
-    fn show_about_dialog(&mut self) {
-        // В простой реализации просто меняем сообщение
+    /// T3.2: карточка «Фичи» — чекбоксы поверх модели `settings::FeatureToggle`.
+    fn render_features_card(&mut self, ui: &mut egui::Ui, palette: Palette) {
         let lang = self.config.gui.language;
-        self.message = loc_owned(
-            lang,
-            "MySwitcher v0.1.0 - Smart keyboard layout switching for Linux".to_string(),
-            "MySwitcher v0.1.0 - Умное переключение раскладки для Linux".to_string(),
+        card(
+            ui,
+            palette,
+            loc(lang, "Features", "Фичи"),
+            "",
+            |ui| {
+                let mut changed = false;
+                for toggle in settings::FEATURE_TOGGLES {
+                    let mut value = toggle.get(&self.config);
+                    if ui
+                        .add(egui::Checkbox::new(&mut value, toggle.label(lang)))
+                        .changed()
+                    {
+                        toggle.set(&mut self.config, value);
+                        changed = true;
+                    }
+                }
+
+                if changed {
+                    self.save_config_and_reload("Settings saved.", "Настройки сохранены.");
+                }
+            },
         );
-        self.message_type = MessageType::Info;
     }
+
+    /// T3.2: карточка «Исключения приложений» — список exceptions.apps
+    /// с добавлением и удалением.
+    fn render_exceptions_card(&mut self, ui: &mut egui::Ui, palette: Palette) {
+        let lang = self.config.gui.language;
+        card(
+            ui,
+            palette,
+            loc(lang, "App Exceptions", "Исключения приложений"),
+            loc(
+                lang,
+                "Apps where automatic corrections are disabled (window class)",
+                "Приложения, где автозамены отключены (класс окна)",
+            ),
+            |ui| {
+                let apps = self.config.exceptions.apps.clone();
+                if apps.is_empty() {
+                    ui.label(
+                        RichText::new(loc(
+                            lang,
+                            "No exceptions configured.",
+                            "Исключения не заданы.",
+                        ))
+                        .size(13.0)
+                        .color(palette.muted),
+                    );
+                }
+                for app in &apps {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(app).size(14.0).color(palette.ink));
+                        if ui.small_button("✕").clicked()
+                            && settings::remove_exception_app(&mut self.config, app)
+                        {
+                            self.save_config_and_reload(
+                                "Exception removed.",
+                                "Исключение удалено.",
+                            );
+                        }
+                    });
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let input = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_exception_app)
+                            .hint_text(loc(
+                                lang,
+                                "window class, e.g. code",
+                                "класс окна, например code",
+                            ))
+                            .desired_width(220.0),
+                    );
+                    let add_clicked = ui.button(loc(lang, "Add", "Добавить")).clicked()
+                        || input.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                    if add_clicked {
+                        match settings::add_exception_app(&mut self.config, &self.new_exception_app)
+                        {
+                            settings::AddResult::Added => {
+                                self.new_exception_app.clear();
+                                self.save_config_and_reload(
+                                    "Exception added.",
+                                    "Исключение добавлено.",
+                                );
+                            }
+                            settings::AddResult::Duplicate => {
+                                self.message = loc(
+                                    lang,
+                                    "This app is already in the exceptions list.",
+                                    "Это приложение уже есть в списке исключений.",
+                                )
+                                .to_string();
+                                self.message_type = MessageType::Info;
+                            }
+                            settings::AddResult::Empty => {
+                                self.message = loc(
+                                    lang,
+                                    "App name must not be empty.",
+                                    "Имя приложения не может быть пустым.",
+                                )
+                                .to_string();
+                                self.message_type = MessageType::Error;
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// T3.2: карточка «Правила пользователя» — CRUD через IPC T2.3
+    /// (UserRuleList/UserRuleAdd/UserRuleRemove). Правила хранит демон в
+    /// user_rules.json и применяет к движку сразу, отдельный ReloadConfig
+    /// для правил не нужен.
+    fn render_user_rules_card(&mut self, ui: &mut egui::Ui, palette: Palette) {
+        let lang = self.config.gui.language;
+        card(
+            ui,
+            palette,
+            loc(lang, "User Rules", "Правила пользователя"),
+            loc(
+                lang,
+                "Forced replacement for specific words, e.g. vbh -> привет",
+                "Принудительная замена конкретных слов, например vbh -> привет",
+            ),
+            |ui| {
+                let cached_rules = self.user_rules.clone();
+                match cached_rules {
+                    None => {
+                        ui.label(
+                            RichText::new(loc(
+                                lang,
+                                "Daemon is offline; the rules list is unavailable.",
+                                "Демон не запущен; список правил недоступен.",
+                            ))
+                            .size(13.0)
+                            .color(palette.muted),
+                        );
+                        if ui.button(loc(lang, "Retry", "Повторить")).clicked() {
+                            if let Err(error) = self.refresh_user_rules() {
+                                self.message = error.to_string();
+                                self.message_type = MessageType::Error;
+                            }
+                        }
+                    }
+                    Some(mut rules) => {
+                        settings::sort_rules_for_display(&mut rules);
+                        if rules.is_empty() {
+                            ui.label(
+                                RichText::new(loc(
+                                    lang,
+                                    "No rules yet.",
+                                    "Правил пока нет.",
+                                ))
+                                .size(13.0)
+                                .color(palette.muted),
+                            );
+                        }
+                        for rule in &rules {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&rule.word).size(14.0).color(palette.ink));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "→ {}",
+                                        rule.target.as_str().to_uppercase()
+                                    ))
+                                    .size(13.0)
+                                    .color(palette.blue),
+                                );
+                                if ui.small_button("✕").clicked() {
+                                    self.remove_user_rule(&rule.word);
+                                }
+                            });
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_rule_word)
+                                    .hint_text(loc(lang, "word, e.g. vbh", "слово, например vbh"))
+                                    .desired_width(140.0),
+                            );
+                            egui::ComboBox::from_id_salt("user_rule_target_combo")
+                                .selected_text(self.new_rule_target.as_str())
+                                .show_ui(ui, |ui| {
+                                    for target in [UserRuleTarget::Ru, UserRuleTarget::En] {
+                                        ui.selectable_value(
+                                            &mut self.new_rule_target,
+                                            target,
+                                            target.as_str(),
+                                        );
+                                    }
+                                });
+                            if ui.button(loc(lang, "Add", "Добавить")).clicked() {
+                                self.add_user_rule();
+                            }
+                        });
+                    }
+                }
+            },
+        );
+    }
+
+
 
     /// Включение автозапуска
     fn enable_autostart(&mut self) -> Result<()> {
@@ -1673,80 +2179,140 @@ impl MySwitcherGui {
 
 impl eframe::App for MySwitcherGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        apply_theme(ctx);
+        // GTK-цикл libappindicator: без прокачки сигналы пунктов tray-меню
+        // не превращаются в MenuEvent. Не блокируем: false = только готовые события.
+        #[cfg(target_os = "linux")]
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
 
-        self.render_top_bar(ctx);
+        // Держим кадры живыми и в простое: иначе tray-события и секундный опрос
+        // статуса демона срабатывали бы только при взаимодействии с окном.
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
 
-        // Статус бар внизу
-        egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(28.0)
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let msg = if !self.message.is_empty() {
-                        &self.message
-                    } else {
-                        loc(self.config.gui.language, "Ready", "Готово")
-                    };
+        // Handle tray menu events (T3.4: маппинг id → действие — в tray.rs)
+        if let Ok(event) = MenuEvent::receiver().try_recv() {
+            self.handle_tray_event(ctx, tray::tray_action_for(&event.id.0));
+        }
 
-                    let color = match self.message_type {
-                        MessageType::Success => GREEN,
-                        MessageType::Error => RED,
-                        MessageType::Info => MUTED,
-                    };
+        // Периодическое обновление статуса демона (раз в секунду)
+        if self.last_status_refresh.map_or(true, |t| t.elapsed().as_secs() >= 1) {
+            let _ = self.refresh_status();
+            self.last_status_refresh = Some(std::time::Instant::now());
+        }
 
-                    ui.label(RichText::new(msg).size(12.0).color(color));
+        // T3.4: системная тема опрашивается раз в 5 с, палитра — каждый кадр.
+        if self
+            .system_dark_refreshed
+            .map_or(true, |t| t.elapsed().as_secs() >= 5)
+        {
+            self.system_dark = theme::detect_system_dark();
+            self.system_dark_refreshed = Some(std::time::Instant::now());
+        }
+        let palette = theme::palette_for(self.config.gui.theme, self.system_dark);
+        theme::apply_theme(ctx, palette);
+
+        match self.gui_mode {
+            GuiMode::About => {
+                self.render_brand_banner(ctx, palette);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(palette.about_bg))
+                    .show(ctx, |ui| {
+                        self.render_about_mode(ui, palette);
+                    });
+                self.render_about_footer(ctx, palette);
+            }
+            GuiMode::Settings => {
+                self.render_top_bar(ctx, palette);
+                egui::TopBottomPanel::bottom("status_bar")
+                    .exact_height(28.0)
+                    .show(ctx, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let msg = if !self.message.is_empty() {
+                                &self.message
+                            } else {
+                                loc(self.config.gui.language, "Ready", "Готово")
+                            };
+                            let color = match self.message_type {
+                                MessageType::Success => palette.green,
+                                MessageType::Error => palette.red,
+                                MessageType::Info => palette.muted,
+                            };
+                            ui.label(RichText::new(msg).size(12.0).color(color));
+                        });
+                    });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.render_settings_mode(ui, palette);
+                    });
                 });
-            });
-
-        // Центральная панель
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| match self.gui_mode {
-                GuiMode::Simple => self.render_simple_mode(ui),
-                GuiMode::Settings => self.render_settings_mode(ui),
-            });
-        });
+            }
+        }
     }
 }
 
-/// Применение темы
-fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = BG;
-    visuals.window_fill = BG;
-    visuals.extreme_bg_color = CARD;
-    visuals.faint_bg_color = CARD;
-    visuals.override_text_color = Some(INK);
-    visuals.selection.bg_fill = BLUE;
-    visuals.widgets.noninteractive.bg_fill = CARD;
-    visuals.widgets.inactive.bg_fill = CARD;
-    visuals.widgets.hovered.bg_fill = BLUE_SOFT;
-    visuals.widgets.active.bg_fill = BLUE_SOFT;
-    visuals.widgets.open.bg_fill = CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BLUE);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, BLUE);
-    ctx.set_visuals(visuals);
+impl MySwitcherGui {
+    /// T3.4: обработка действия из tray-меню. Транспорты: авто — IPC
+    /// SetAutoSwitch (демон сам сохраняет config.toml), звук/уведомления —
+    /// правка конфига + ReloadConfig; Convert Selection — IPC.
+    fn handle_tray_event(&mut self, ctx: &egui::Context, action: Option<TrayAction>) {
+        if let Some(action) = action {
+            // IPC-транспорт: запрос строится от состояния ДО инверсии зеркала.
+            if let Some(ipc) = action.ipc_request(&self.config) {
+                let _ = self.runtime.block_on(request(&self.socket_path, &ipc));
+            }
+            match action {
+                TrayAction::ToggleAutoSwitch => {
+                    // Зеркало состояния для галочки tray-меню; при недоступном
+                    // демоне намерение хотя бы сохранится в конфиге.
+                    self.config.general.auto_switch = !self.config.general.auto_switch;
+                    let _ = self.config.save(&self.config_path);
+                }
+                TrayAction::ToggleSounds | TrayAction::ToggleNotifications => {
+                    // Конфиг + ReloadConfig (демон применит новые флаги).
+                    tray::flip_tray_toggle(&mut self.config, action);
+                    self.save_config_and_reload("Settings saved.", "Настройки сохранены.");
+                }
+                TrayAction::ConvertSelection => {}
+                TrayAction::OpenSettings => self.gui_mode = GuiMode::Settings,
+                TrayAction::OpenAbout => self.gui_mode = GuiMode::About,
+                TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+        self.sync_tray_checks();
+    }
 
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(12.0, 10.0);
-    style.spacing.button_padding = egui::vec2(14.0, 10.0);
-    style.spacing.indent = 18.0;
-    ctx.set_style(style);
+    /// T3.4: галочки tray-меню отражают актуальное состояние конфига.
+    fn sync_tray_checks(&self) {
+        let Some(handles) = &self.tray_menu else {
+            return;
+        };
+        handles.auto.set_checked(self.config.general.auto_switch);
+        handles.sounds.set_checked(self.config.sounds.enabled);
+        handles
+            .notifications
+            .set_checked(self.config.notifications.enabled);
+    }
 }
 
 /// Карточка с заголовком и подзаголовком
-fn card(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {
+fn card(
+    ui: &mut egui::Ui,
+    palette: Palette,
+    title: &str,
+    subtitle: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     egui::Frame::group(ui.style())
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(palette.card)
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             if !title.is_empty() {
-                ui.label(RichText::new(title).size(18.0).strong().color(INK));
+                ui.label(RichText::new(title).size(18.0).strong().color(palette.ink));
             }
             if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(13.0).color(MUTED));
+                ui.label(RichText::new(subtitle).size(13.0).color(palette.muted));
                 ui.add_space(8.0);
             }
             add(ui);
@@ -1754,36 +2320,82 @@ fn card(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut eg
 }
 
 /// Переключатель языка
-fn render_language_switch(
-    ui: &mut egui::Ui,
-    language: UiLanguage,
-    on_change: &mut impl FnMut(UiLanguage),
-) {
-    ui.horizontal(|ui| {
-        for (lang, label) in [(UiLanguage::English, "EN"), (UiLanguage::Russian, "RU")] {
-            let selected = language == lang;
-            let button = egui::Button::new(RichText::new(label).strong().color(if selected {
-                Color32::WHITE
-            } else {
-                INK
-            }))
-            .fill(if selected { BLUE } else { CARD })
-            .stroke(Stroke::new(1.0, if selected { BLUE } else { BORDER }));
-            if ui.add(button).clicked() {
-                on_change(lang);
-            }
-        }
-    });
-}
-
-/// Инициализация tray icon
-fn init_tray() -> Result<TrayIcon> {
+/// Инициализация tray icon с меню быстрых тумблеров (T3.4). Возвращает
+/// иконку и хендлы чекбоксов для синхронизации состояния (`sync_tray_checks`).
+fn init_tray(language: UiLanguage, config: &AppConfig) -> Result<(TrayIcon, TrayHandles)> {
     let icon = Icon::from_rgba(build_icon_rgba(), 16, 16).context("failed to build tray icon")?;
-    TrayIconBuilder::new()
+    let menu = Menu::new();
+    let toggle_auto = CheckMenuItem::with_id(
+        tray::TRAY_ID_TOGGLE_AUTO,
+        loc(language, "Auto switch", "Автопереключение"),
+        config.general.auto_switch,
+        true,
+        None,
+    );
+    let toggle_sounds = CheckMenuItem::with_id(
+        tray::TRAY_ID_TOGGLE_SOUNDS,
+        loc(language, "Switch sound", "Звук замены"),
+        config.sounds.enabled,
+        true,
+        None,
+    );
+    let toggle_notifications = CheckMenuItem::with_id(
+        tray::TRAY_ID_TOGGLE_NOTIFICATIONS,
+        loc(language, "Switch notification", "Уведомление о замене"),
+        config.notifications.enabled,
+        true,
+        None,
+    );
+    let convert_sel = MenuItem::with_id(
+        tray::TRAY_ID_CONVERT,
+        loc(language, "Convert Selection", "Исправить выделение"),
+        true,
+        None,
+    );
+    let settings = MenuItem::with_id(
+        tray::TRAY_ID_SETTINGS,
+        loc(language, "Settings", "Настройки"),
+        true,
+        None,
+    );
+    let about = MenuItem::with_id(
+        tray::TRAY_ID_ABOUT,
+        loc(language, "About", "О программе"),
+        true,
+        None,
+    );
+    let quit = MenuItem::with_id(
+        tray::TRAY_ID_QUIT,
+        loc(language, "Quit", "Выход"),
+        true,
+        None,
+    );
+    menu.append(&toggle_auto)?;
+    menu.append(&toggle_sounds)?;
+    menu.append(&toggle_notifications)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&convert_sel)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&settings)?;
+    menu.append(&about)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&quit)?;
+
+    let tray = TrayIconBuilder::new()
         .with_tooltip("MySwitcher")
         .with_icon(icon)
+        .with_menu(Box::new(menu))
         .build()
-        .context("failed to create tray icon")
+        .context("failed to create tray icon")?;
+
+    Ok((
+        tray,
+        TrayHandles {
+            auto: toggle_auto,
+            sounds: toggle_sounds,
+            notifications: toggle_notifications,
+        },
+    ))
 }
 
 /// Построение RGBA иконки
@@ -1867,16 +2479,12 @@ fn find_install_script() -> Option<PathBuf> {
         return Some(cwd_script);
     }
 
-    for packaged_script in [
+    [
         PathBuf::from("/usr/share/myswitcher/install-udev-polkit.sh"),
         PathBuf::from("/usr/share/myswitcher/install-udev.sh"),
-    ] {
-        if packaged_script.exists() {
-            return Some(packaged_script);
-        }
-    }
-
-    None
+    ]
+    .into_iter()
+    .find(|packaged_script| packaged_script.exists())
 }
 
 /// Вспомогательные функции
@@ -1975,7 +2583,12 @@ fn remove_local_traces(paths: &AppPaths, socket_path: &Path) -> Result<()> {
         }
     }
 
-    for dir in [&paths.log_dir, &paths.state_dir, &paths.data_dir, &paths.config_dir] {
+    for dir in [
+        &paths.log_dir,
+        &paths.state_dir,
+        &paths.data_dir,
+        &paths.config_dir,
+    ] {
         remove_dir_all_if_exists(dir)?;
     }
 
@@ -2051,10 +2664,12 @@ fn detect_daemon_executable() -> Result<PathBuf> {
 
         // Source checkout fallback: if daemon binary is missing but Cargo.toml exists,
         // try building myswitcherd once so one-click setup can recover automatically.
+        // Release profile: the daemon runs long-lived on the user session, and the
+        // GUI itself is a release binary — a debug daemon would be a version mismatch.
         if root.join("Cargo.toml").exists() {
             let build_status = Command::new("cargo")
                 .current_dir(&root)
-                .args(["build", "-p", "myswitcher-daemon"])
+                .args(["build", "--release", "-p", "myswitcher-daemon"])
                 .status()
                 .context("failed to invoke cargo build for myswitcher-daemon")?;
 
@@ -2075,17 +2690,15 @@ fn detect_daemon_executable() -> Result<PathBuf> {
 }
 
 fn first_existing_daemon_candidate(root: &Path) -> Option<PathBuf> {
-    for candidate in [
+    // Release first: a stale debug binary from an old build would silently
+    // run pre-release code against the current GUI (observed 2026-11-06).
+    [
+        root.join("target/release/myswitcherd"),
         root.join("bin/myswitcherd"),
         root.join("target/debug/myswitcherd"),
-        root.join("target/release/myswitcherd"),
-    ] {
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    ]
+    .into_iter()
+    .find(|candidate| candidate.exists())
 }
 
 fn build_user_service(daemon_path: &Path, portable_root: Option<&Path>) -> String {
@@ -2136,12 +2749,11 @@ fn current_bundle_root() -> Option<PathBuf> {
 
     let exe = env::current_exe().ok()?;
     let parent = exe.parent()?.to_path_buf();
-    if parent.file_name().and_then(|name| name.to_str()) == Some("release")
-        || parent.file_name().and_then(|name| name.to_str()) == Some("debug")
+    if (parent.file_name().and_then(|name| name.to_str()) == Some("release")
+        || parent.file_name().and_then(|name| name.to_str()) == Some("debug"))
+        && parent.parent()?.file_name().and_then(|name| name.to_str()) == Some("target")
     {
-        if parent.parent()?.file_name().and_then(|name| name.to_str()) == Some("target") {
-            return parent.parent()?.parent().map(|path| path.to_path_buf());
-        }
+        return parent.parent()?.parent().map(|path| path.to_path_buf());
     }
 
     Some(parent)
@@ -2171,6 +2783,43 @@ fn normalize_full_access_backend(config: &mut AppConfig) -> bool {
     }
 
     changed
+}
+
+fn support_level_label(language: UiLanguage, level: SupportLevel) -> &'static str {
+    match (language, level) {
+        (UiLanguage::English, SupportLevel::Full) => "full",
+        (UiLanguage::English, SupportLevel::Partial) => "partial",
+        (UiLanguage::English, SupportLevel::ManualOnly) => "manual only",
+        (UiLanguage::English, SupportLevel::Unsupported) => "unsupported",
+        (UiLanguage::Russian, SupportLevel::Full) => "полная",
+        (UiLanguage::Russian, SupportLevel::Partial) => "частичная",
+        (UiLanguage::Russian, SupportLevel::ManualOnly) => "только вручную",
+        (UiLanguage::Russian, SupportLevel::Unsupported) => "не поддерживается",
+    }
+}
+
+/// Локализация
+fn loc<'a>(language: UiLanguage, en: &'a str, ru: &'a str) -> &'a str {
+    match language {
+        UiLanguage::English => en,
+        UiLanguage::Russian => ru,
+    }
+}
+
+fn loc_owned(language: UiLanguage, en: String, ru: String) -> String {
+    match language {
+        UiLanguage::English => en,
+        UiLanguage::Russian => ru,
+    }
+}
+
+fn bool_word(language: UiLanguage, value: bool) -> &'static str {
+    match (language, value) {
+        (UiLanguage::English, true) => "yes",
+        (UiLanguage::English, false) => "no",
+        (UiLanguage::Russian, true) => "да",
+        (UiLanguage::Russian, false) => "нет",
+    }
 }
 
 #[cfg(test)]
@@ -2222,41 +2871,19 @@ mod tests {
         let changed = normalize_full_access_backend(&mut config);
         assert!(!changed);
     }
-}
 
-fn support_level_label(language: UiLanguage, level: SupportLevel) -> &'static str {
-    match (language, level) {
-        (UiLanguage::English, SupportLevel::Full) => "full",
-        (UiLanguage::English, SupportLevel::Partial) => "partial",
-        (UiLanguage::English, SupportLevel::ManualOnly) => "manual only",
-        (UiLanguage::English, SupportLevel::Unsupported) => "unsupported",
-        (UiLanguage::Russian, SupportLevel::Full) => "полная",
-        (UiLanguage::Russian, SupportLevel::Partial) => "частичная",
-        (UiLanguage::Russian, SupportLevel::ManualOnly) => "только вручную",
-        (UiLanguage::Russian, SupportLevel::Unsupported) => "не поддерживается",
-    }
-}
+    /// Приёмка T4.3: single-instance в GUI-процессе — при живом демоне старт
+    /// не нужен, а поднятый флаг запрещает второй подпроцесс демона.
+    #[test]
+    fn may_spawn_daemon_gates_on_alive_daemon_and_flag() {
+        use super::may_spawn_daemon;
 
-/// Локализация
-fn loc<'a>(language: UiLanguage, en: &'a str, ru: &'a str) -> &'a str {
-    match language {
-        UiLanguage::English => en,
-        UiLanguage::Russian => ru,
-    }
-}
-
-fn loc_owned(language: UiLanguage, en: String, ru: String) -> String {
-    match language {
-        UiLanguage::English => en,
-        UiLanguage::Russian => ru,
-    }
-}
-
-fn bool_word(language: UiLanguage, value: bool) -> &'static str {
-    match (language, value) {
-        (UiLanguage::English, true) => "yes",
-        (UiLanguage::English, false) => "no",
-        (UiLanguage::Russian, true) => "да",
-        (UiLanguage::Russian, false) => "нет",
+        // Живой демон на сокете — GUI просто подключается, старт не нужен.
+        assert!(!may_spawn_daemon(false, true));
+        // Флаг single-instance поднят — второй подпроцесс не плодим.
+        assert!(!may_spawn_daemon(true, false));
+        assert!(!may_spawn_daemon(true, true));
+        // Демон мёртв, процесс ещё не порождал демона — можно стартовать.
+        assert!(may_spawn_daemon(false, false));
     }
 }

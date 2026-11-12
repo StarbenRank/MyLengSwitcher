@@ -1,0 +1,16 @@
+Source: myswitcher
+Section: utils
+Priority: optional
+Maintainer: MySwitcher Team <team@myswitcher.dev>
+Build-Depends: debhelper (>= 12), cargo, rustc, libgtk-3-dev, libappindicator3-dev
+Standards-Version: 4.5.0
+Homepage: https://github.com/myswitcher/myswitcher
+
+Package: myswitcher
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, libgtk-3-0, libappindicator3-1
+Recommends: xclip | xsel, wl-clipboard
+Description: Offline keyboard layout auto-switcher for Linux
+ MySwitcher is an intelligent keyboard layout switcher for Linux
+ that automatically corrects text typed in the wrong layout.
+ Supports X11, Wayland (KDE, GNOME, Sway, Hyprland), and evdev.

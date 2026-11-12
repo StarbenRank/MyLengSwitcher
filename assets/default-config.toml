@@ -8,6 +8,21 @@ enable_case_fix = true
 enable_yofication = true
 allow_manual_in_terminal = true
 
+[dictionaries]
+# External dictionaries (en_dict.json / ru_dict.json) are looked up in:
+#   1. dict_path (see below)
+#   2. $MYSWITCHER_DICT_DIR
+#   3. ancestors of the working directory and of the executable directory
+#   4. /usr/share/myswitcher/dictionaries
+# When false, only the built-in fallback lexicon is used.
+enable_external_dicts = true
+# Cap on words kept from each dictionary file (highest weights win); 0 = unlimited.
+max_dict_words = 0
+# Extra dictionary directory searched before the built-in chain above.
+# Relative paths resolve against the data dir (~/.local/share/MySwitcher or
+# <portable-root>/.myswitcher-portable/data). Empty string disables the override.
+dict_path = "dictionaries"
+
 [engine]
 # Optional overrides for the values above.
 min_auto_len = 3
@@ -17,9 +32,67 @@ enable_typo_fix = true
 enable_case_fix = true
 enable_yofication = true
 allow_manual_in_terminal = true
+# Enter (\n) поддерживает автозамену: слово и Enter стираются, слово
+# перенабирается в целевой раскладке, '\n' инжектируется заново.
+replace_on_enter = true
+
+# Парный словарь ru<->en (T2.1): точные пары из dictionaries/pairs_ru_en.bin
+# (ghbdtn -> привет, руддщ -> hello). Файл ищется той же цепочкой путей, что
+# и en/ru_dict.json (см. [dictionaries] выше).
+[engine.pair_dictionary]
+# Точная пара даёт бонус +4.0 к скору парного кандидата.
+enabled = true
+# Строгий «бинарный» режим Caramba: Replace только при точном попадании
+# пары, пороги скоринга не применяются; слова без пары не заменяются.
+# Правильно набранные слова (имеющие вес в словаре своей раскладки)
+# не заменяются и в этом режиме.
+strict = false
+
+# Regex-гейт шума (T2.2, parity Caramba): токен с >= 8 значимыми
+# (кириллическими) байтами, совпавший с одним из паттернов шума
+# (аббревиатуры, артикулы, цифро-буквенные смеси, QWERTY-мусор),
+# не заменяется вовсе.
+[engine.noise_gate]
+enabled = true
+
+# Задержки замены и verify-параметры смены раскладки (parity с моделью
+# Feats Caramba).
+[engine.timings]
+# Пауза между подтверждённой активацией целевой раскладки и стиранием
+# старого текста.
+layout_activation_to_backspaces_ms = 10
+# Пауза между стиранием старого текста и перенабором хвоста.
+backspaces_to_retyping_ms = 5
+# Пауза после каждого инжектированного символа.
+per_char_delay_ms = 5
+# Verify-поллинг current_layout после switch_to: после переключения демона
+# опрашивает текущую раскладку до этого дедлайна; замена начинается только
+# после реального подтверждения.
+layout_switch_verify_timeout_ms = 250
+# Число повторных switch_to, если раскладка не подтвердилась в срок.
+layout_switch_num_retries = 3
+# Пауза между повторными switch_to (мс).
+layout_switch_retry_delay_ms = 50
+
+# Профили приложений (T4.2): персональные задержки замены для отдельных окон.
+# Профиль применяется, когда его match (сравнивается в lowercase) — подстрока
+# window_class или app_name активного окна; первый подходящий в порядке
+# объявления выигрывает. injection_delay_ms переопределяет
+# engine.timings.per_char_delay_ms, layout_switch_delay_ms —
+# engine.timings.layout_activation_to_backspaces_ms; остальные тайминги и
+# окна без профиля — глобальный [engine.timings] выше. Дефолт — пусто.
+# Пример: замедлить инъекцию в терминале kitty.
+# [[app_profiles]]
+# match = "kitty"
+# injection_delay_ms = 20
+# layout_switch_delay_ms = 15
 
 [backend]
 mode = "evdev"
+# Захват клавиатуры: "passive" — наблюдение без изъятия устройств (отказ
+# демона не может остановить ввод; системные хоткеи работают сами),
+# "grab" — EVIOCGRAB с переигрыванием через uinput (полный перехват).
+capture_mode = "passive"
 enable_evdev = true
 enable_x11 = true
 enable_wayland = true
@@ -29,21 +102,20 @@ kde_dbus_service = "org.kde.keyboard"
 monitored_devices = []
 excluded_window_classes = ["steam_app", "gamescope", "virt-manager"]
 
-[x11]
-prefer_xkb = true
-query_active_window = true
-
-[wayland]
-prefer_kde_dbus = true
-prefer_sway_ipc = true
-prefer_hyprland_ipc = true
-allow_generic_manual_mode = true
-
 [hotkeys]
 toggle_auto = "Ctrl+Shift+Space"
 convert_last_word = "DoubleShift"
 convert_selection = "Ctrl+Pause"
 switch_layout = "Alt+Shift"
+
+# Тайминги стейт-машины двойного Shift (паритет Caramba 100/300/750 мс).
+[hotkeys.timings]
+# Окно (мс) для нажатия второго тапа после отпускания первого.
+splitshift_window_ms = 300
+# Минимальная пауза (мс) между тапами: защита от дребезга и быстрого набора.
+splitshift_min_gap_ms = 100
+# Удержание Shift дольше этого срока (мс) отменяет жест.
+splitshift_hold_cancel_ms = 750
 
 [exceptions]
 words = ["git", "cargo", "sudo", "ssh"]
@@ -71,11 +143,52 @@ background_training_interval_ms = 30000
 learning_rate = 0.08
 
 [debug]
+# Default daemon log level: trace, debug, info, warn, error, off.
+# RUST_LOG (when set in the environment) takes precedence over this value.
 level = "info"
-log_to_file = false
+# When true, the daemon writes logs to <state_dir>/logs/myswitcherd.log.
+# Включено по умолчанию: файл логов нужен для диагностики живых отказов.
+log_to_file = true
 
 [sounds]
+# Звук при автозамене (T2.6). Плеер выбирается один раз по PATH:
+# paplay, pw-play, aplay, canberra-gtk-play; если ни один не найден,
+# воспроизведение пропускается (ошибка пишется тихо в last_error демона).
 enabled = false
+# Собственный RIFF/WAVE-файл (PCM). Относительные пути якорятся к data dir;
+# пусто/не задано — поставляемый assets/sounds/switch.wav.
+#sound_path = ""
+# Громкость 0-100.
+volume = 70
+
+[notifications]
+# Popup-уведомление об автозамене (T3.1, аналог SwitchingNotification Caramba):
+# отправляется через org.freedesktop.Notifications в сессионную шину; если DBus
+# недоступен, отправка пропускается тихо. Тело вида «ghbdtn → привет (EN→RU)».
+enabled = true
+# Время показа уведомления (мс), уходит в expire_timeout Notify
+# (паритет Caramba — 4 с).
+timeout_ms = 4000
+
+[features]
+# Флаги фич уровня приложения (тумблеры в Settings GUI, T3.2).
+# Singleshift (Д4): одиночный тап Shift (нажатие+отпускание без других
+# клавиш) переключает раскладку последнего слова на противоположную.
+# Default off — семантика оригинала реверсом не восстановлена (Д4);
+# допущение: одиночный тап = конвертация последнего слова, конфликт
+# с двойным Shift решён в пользу двойного.
+singleshift = false
+# Окно (мс) ожидания второго тапа после одиночного: второй тап в окне
+# распознаётся как DoubleShift, окно без второго тапа — конвертация.
+singleshift_window_ms = 350
+# Смена активного окна (T4.1, Caramba switch_to_en_on_focus): при смене
+# фокуса раскладка принудительно возвращается на EN (US), набранное слово
+# сбрасывается. Default off. Доступно только в X11-сессиях: Wayland
+# активное окно глобально не отдаёт.
+switch_to_en_on_focus = false
 
 [gui]
 language = "english"
+# Тема интерфейса (T3.4): system | dark | light.
+# system — следовать системной настройке (gsettings color-scheme / env).
+theme = "system"

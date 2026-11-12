@@ -5,24 +5,34 @@ use crate::{
     tiny_nn::{TinyFeatureVector, TinyModelClass},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layout {
     EnUs,
     Ru,
+    Other(String),
 }
 
 impl Layout {
-    pub fn opposite(self) -> Self {
+    pub fn opposite(&self) -> Self {
         match self {
             Self::EnUs => Self::Ru,
             Self::Ru => Self::EnUs,
+            Self::Other(code) => {
+                // Heuristic: if code contains "ru", return EnUs, otherwise return Ru
+                if code.to_lowercase().contains("ru") {
+                    Self::EnUs
+                } else {
+                    Self::Ru
+                }
+            }
         }
     }
 
-    pub fn as_code(self) -> &'static str {
+    pub fn as_code(&self) -> String {
         match self {
-            Self::EnUs => "en_US",
-            Self::Ru => "ru_RU",
+            Self::EnUs => "en_US".to_string(),
+            Self::Ru => "ru_RU".to_string(),
+            Self::Other(code) => code.clone(),
         }
     }
 }
@@ -89,6 +99,16 @@ pub enum DecisionReason {
     LearnedPreference,
     TinyModelAssist,
     TinyModelVeto,
+    /// Точное попадание парного словаря ru↔en (T2.1).
+    PairDictionaryMatch,
+    /// Строгий режим парного словаря: точной пары нет — замена запрещена.
+    PairDictionaryMiss,
+    /// Regex-гейт шума Caramba (T2.2): токен похож на шум
+    /// (аббревиатура/артикул/QWERTY-мусор) и не заменяется.
+    NoiseGate,
+    /// Точное попадание в словарь пользователя (T2.3): принудительная
+    /// замена в целевую раскладку, пороги скоринга не применяются.
+    UserRule,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

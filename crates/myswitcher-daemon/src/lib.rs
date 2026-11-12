@@ -9,7 +9,9 @@ pub mod crash_recovery;
 pub mod health;
 pub mod hotkeys;
 pub mod interactive;
+pub mod notifications;
 pub mod selected_text;
+pub mod sounds;
 pub mod stats;
 
 pub use app::DaemonApp;

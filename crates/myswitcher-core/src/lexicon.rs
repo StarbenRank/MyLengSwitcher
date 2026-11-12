@@ -1,9 +1,10 @@
 use crate::models::Layout;
-use once_cell::sync::Lazy;
+use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 /// Built-in fallback words when external dictionaries are not available.
 /// Top 100 most common words for each language.
@@ -330,6 +331,10 @@ pub struct LexiconStore {
     en_trigrams: HashMap<String, f32>,
     ru_trigrams: HashMap<String, f32>,
     loaded: bool,
+    /// Индекс автокоррекции (T2.5); строится лениво, один раз, по словарям,
+    /// фактически загруженным на момент первого поиска. Слова, добавленные
+    /// в словари после первого поиска, в индекс не попадают.
+    levenshtein_indices: OnceCell<(LevenshteinIndex, LevenshteinIndex)>,
 }
 
 impl LexiconStore {
@@ -343,6 +348,7 @@ impl LexiconStore {
             en_trigrams: HashMap::new(),
             ru_trigrams: HashMap::new(),
             loaded: false,
+            levenshtein_indices: OnceCell::new(),
         }
     }
 
@@ -360,8 +366,17 @@ impl LexiconStore {
             .collect()
     }
 
-    /// Load dictionaries from JSON files
+    /// Load dictionaries from JSON files without a word limit.
     pub fn load_from_path<P: AsRef<Path>>(path: P) -> Result<Self, LexiconError> {
+        Self::load_from_path_limited(path, None)
+    }
+
+    /// Load dictionaries from JSON files, keeping at most `max_words` words
+    /// per language (highest weights win) when `Some`.
+    pub fn load_from_path_limited<P: AsRef<Path>>(
+        path: P,
+        max_words: Option<usize>,
+    ) -> Result<Self, LexiconError> {
         let path = path.as_ref();
         let en_path = path.join("en_dict.json");
         let ru_path = path.join("ru_dict.json");
@@ -386,7 +401,7 @@ impl LexiconStore {
             let dict: JsonDictionary = serde_json::from_str(&content).map_err(|e| {
                 LexiconError::ParseError(format!("Failed to parse en_dict.json: {}", e))
             })?;
-            store.en_words = dict.words;
+            store.en_words = cap_words(dict.words, max_words);
             store.en_bigrams = dict.ngrams.bigrams;
             store.en_trigrams = dict.ngrams.trigrams;
             loaded_any = true;
@@ -400,7 +415,7 @@ impl LexiconStore {
             let dict: JsonDictionary = serde_json::from_str(&content).map_err(|e| {
                 LexiconError::ParseError(format!("Failed to parse ru_dict.json: {}", e))
             })?;
-            store.ru_words = dict.words;
+            store.ru_words = cap_words(dict.words, max_words);
             store.ru_bigrams = dict.ngrams.bigrams;
             store.ru_trigrams = dict.ngrams.trigrams;
             loaded_any = true;
@@ -416,6 +431,7 @@ impl LexiconStore {
         let map = match layout {
             Layout::EnUs => &self.en_words,
             Layout::Ru => &self.ru_words,
+            Layout::Other(_) => return 0.0,
         };
 
         let normalized = normalize_token(token);
@@ -451,6 +467,7 @@ impl LexiconStore {
         let (bigrams, trigrams) = match layout {
             Layout::EnUs => (&self.en_bigrams, &self.en_trigrams),
             Layout::Ru => (&self.ru_bigrams, &self.ru_trigrams),
+            Layout::Other(_) => return 0.0,
         };
 
         let segments = normalized_words(token);
@@ -559,6 +576,328 @@ fn segment_ngram_weight(
     (total, len.max(1.0))
 }
 
+/// Минимальный вес слова в словаре, при котором автокоррект (T2.5) считает
+/// его целью замены на расстоянии Левенштейна ≤1.
+pub(crate) const AUTOCORRECT_MIN_WEIGHT: f32 = 6.0;
+
+/// Верхняя граница длины токена (в символах) для поиска по Левенштейну:
+/// более длинные токены исправляются только точными таблицами опечаток.
+pub(crate) const AUTOCORRECT_MAX_TOKEN_CHARS: usize = 12;
+
+/// Кандидат автокоррекции на расстоянии Левенштейна ≤1 от токена (T2.5).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NeighborCandidate {
+    pub word: String,
+    pub weight: f32,
+    /// Правка «замена одного символа»: (символ токена, символ кандидата).
+    /// Для вставки/пропуска буквы — `None`.
+    pub substitution: Option<(char, char)>,
+}
+
+/// Индекс слов с весом ≥ [`AUTOCORRECT_MIN_WEIGHT`] для поиска на расстоянии 1.
+///
+/// Полный скан словаря (50k слов) на каждый кандидат запрещён задачей T2.5.
+/// Слова сгруппированы в бакеты так, чтобы каждый срез покрывал свой класс
+/// правок одной буквы и был при этом узким:
+///
+/// - замена буквы на позиции ≥1 — совпадает первый символ: бакет
+///   (первый символ, длина);
+/// - замена первой буквы — совпадают второй и третий символы: бакет
+///   (второй, третий символ, длина) для слов длины ≥ 3; слова длины 2 —
+///   в отдельном малом бакете по второму символу;
+/// - пропуск буквы на позиции ≥1 — совпадает первый символ, длина +1;
+/// - пропуск первой буквы — второй и третий символы кандидата равны первым
+///   двум символам токена (длина +1);
+/// - лишняя буква в токене ищется вовсе без индекса — прямыми lookup'ами
+///   `len` вариантов с удалённой буквой.
+#[derive(Debug, Default)]
+struct LevenshteinIndex {
+    words: Vec<(String, f32)>,
+    by_first: HashMap<(char, usize), Vec<u32>>,
+    by_pair: HashMap<(char, char, usize), Vec<u32>>,
+    by_second_short: HashMap<(char, usize), Vec<u32>>,
+}
+
+impl LevenshteinIndex {
+    fn build(words: &HashMap<String, f32>) -> Self {
+        // Нормализуем ключи (регистр, ё→е) и снимаем дубликаты в пользу
+        // большего веса. Слова длиннее «токен + 1 символ» не нужны: кандидат
+        // максимум на символ длиннее токена, а токен ограничен сверху.
+        let mut normalized: HashMap<String, f32> = HashMap::new();
+        for (word, weight) in words {
+            if *weight < AUTOCORRECT_MIN_WEIGHT {
+                continue;
+            }
+            let key = normalize_token(word);
+            if key.chars().count() > AUTOCORRECT_MAX_TOKEN_CHARS + 1 {
+                continue;
+            }
+            let entry = normalized.entry(key).or_insert(0.0);
+            if *weight > *entry {
+                *entry = *weight;
+            }
+        }
+
+        // Сортировка — детерминизм (порядок HashMap нестабилен).
+        let mut words: Vec<(String, f32)> = normalized.into_iter().collect();
+        words.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let mut index = Self {
+            words,
+            by_first: HashMap::new(),
+            by_pair: HashMap::new(),
+            by_second_short: HashMap::new(),
+        };
+        for (position, (word, _)) in index.words.iter().enumerate() {
+            let chars: Vec<char> = word.chars().collect();
+            if chars.is_empty() {
+                continue;
+            }
+            index
+                .by_first
+                .entry((chars[0], chars.len()))
+                .or_default()
+                .push(position as u32);
+            if chars.len() >= 3 {
+                index
+                    .by_pair
+                    .entry((chars[1], chars[2], chars.len()))
+                    .or_default()
+                    .push(position as u32);
+            } else if chars.len() == 2 {
+                index
+                    .by_second_short
+                    .entry((chars[1], 2))
+                    .or_default()
+                    .push(position as u32);
+            }
+        }
+        index
+    }
+}
+
+/// Проверка «расстояние Левенштейна ровно 1» с классификацией правки.
+/// `None` — слова равны или расстояние больше 1; `Some(None)` — вставка
+/// либо пропуск одной буквы; `Some(Some((из левого, в правый)))` — замена
+/// одного символа.
+fn levenshtein1_edit(left: &[char], right: &[char]) -> Option<Option<(char, char)>> {
+    match left.len().cmp(&right.len()) {
+        std::cmp::Ordering::Equal => {
+            let mut edit = None;
+            let mut differences = 0usize;
+            for (a, b) in left.iter().zip(right.iter()) {
+                if a != b {
+                    differences += 1;
+                    if differences > 1 {
+                        return None;
+                    }
+                    edit = Some((*a, *b));
+                }
+            }
+            if differences == 0 {
+                None
+            } else {
+                Some(edit)
+            }
+        }
+        std::cmp::Ordering::Less => {
+            if right.len() - left.len() != 1 || !one_deletion_matches(left, right) {
+                None
+            } else {
+                Some(None)
+            }
+        }
+        std::cmp::Ordering::Greater => {
+            if left.len() - right.len() != 1 || !one_deletion_matches(right, left) {
+                None
+            } else {
+                Some(None)
+            }
+        }
+    }
+}
+
+/// Добавить в `positions` все слова бакета `key` (срезы индекса).
+fn collect_bucket<K>(buckets: &HashMap<K, Vec<u32>>, key: K, positions: &mut Vec<u32>)
+where
+    K: std::hash::Hash + Eq,
+{
+    if let Some(bucket) = buckets.get(&key) {
+        positions.extend_from_slice(bucket);
+    }
+}
+
+/// `long` — это `short` с одной вставленной буквой (правка удалением).
+fn one_deletion_matches(short: &[char], long: &[char]) -> bool {
+    let mut position = 0usize;
+    let mut skipped = false;
+    for &ch in long {
+        if position < short.len() && short[position] == ch {
+            position += 1;
+        } else if skipped {
+            return false;
+        } else {
+            skipped = true;
+        }
+    }
+    position == short.len()
+}
+
+impl LexiconStore {
+    /// Кандидаты на расстоянии Левенштейна ≤1 от токена среди слов словаря
+    /// `layout` с весом ≥ [`AUTOCORRECT_MIN_WEIGHT`] (T2.5). Полного скана
+    /// нет: лишняя буква ищется прямыми lookup'ами вариантов с удалённой
+    /// буквой, замена/пропуск — по бакетам индекса с точной проверкой
+    /// расстояния для каждого кандидата бакета.
+    pub(crate) fn levenshtein1_neighbors(
+        &self,
+        layout: Layout,
+        token: &str,
+    ) -> Vec<NeighborCandidate> {
+        let normalized = normalize_token(token);
+        let chars: Vec<char> = normalized.chars().collect();
+        let len = chars.len();
+        if !(2..=AUTOCORRECT_MAX_TOKEN_CHARS).contains(&len) {
+            return Vec::new();
+        }
+
+        let indices = self.levenshtein_indices.get_or_init(|| {
+            (
+                LevenshteinIndex::build(&self.en_words),
+                LevenshteinIndex::build(&self.ru_words),
+            )
+        });
+        let (map, index) = match layout {
+            Layout::EnUs => (&self.en_words, &indices.0),
+            Layout::Ru => (&self.ru_words, &indices.1),
+            Layout::Other(_) => return Vec::new(),
+        };
+
+        let mut candidates: Vec<NeighborCandidate> = Vec::new();
+
+        // 1) Лишняя буква в токене: len вариантов с удалённой буквой,
+        //    каждый — прямой lookup словаря.
+        for skip in 0..len {
+            let variant: String = chars
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| *position != skip)
+                .map(|(_, ch)| ch)
+                .collect();
+            if let Some(weight) = lookup_word_weight(map, &variant) {
+                if weight >= AUTOCORRECT_MIN_WEIGHT {
+                    candidates.push(NeighborCandidate {
+                        word: variant,
+                        weight,
+                        substitution: None,
+                    });
+                }
+            }
+        }
+
+        // 2) Замена/пропуск буквы: индексные бакеты + точная проверка.
+        let mut positions: Vec<u32> = Vec::new();
+        let first = chars[0];
+        collect_bucket(&index.by_first, (first, len), &mut positions); // замена/пропуск на позиции ≥1
+        collect_bucket(&index.by_first, (first, len + 1), &mut positions); // пропуск на позиции ≥1
+        if len >= 3 {
+            let (second, third) = (chars[1], chars[2]);
+            // Замена первой буквы: совпадают второй и третий символы.
+            collect_bucket(&index.by_pair, (second, third, len), &mut positions);
+            // Пропуск первой буквы: второй/третий символы кандидата —
+            // первые два символа токена.
+            collect_bucket(&index.by_pair, (first, second, len + 1), &mut positions);
+        } else {
+            let second = chars[1];
+            collect_bucket(&index.by_second_short, (second, 2), &mut positions); // замена первой буквы
+            collect_bucket(&index.by_pair, (first, second, 3), &mut positions); // пропуск первой буквы
+        }
+        positions.sort_unstable();
+        positions.dedup();
+
+        // Буфер переиспользуется между кандидатами: на поиск — одна аллокация
+        // вместо тысячи (в debug-сборке это основная цена проверки).
+        let mut word_chars: Vec<char> = Vec::with_capacity(len + 1);
+        let token_bytes = normalized.as_bytes();
+        for position in positions {
+            let (word, weight) = &index.words[position as usize];
+            // Быстрый побайтовый отсев перед посимвольной проверкой: одна
+            // символьная правка меняет не более двух байтов UTF-8 (кириллица
+            // и латиница — 1–2 байта на символ).
+            let word_bytes = word.as_bytes();
+            match word_bytes.len().cmp(&token_bytes.len()) {
+                std::cmp::Ordering::Equal => {
+                    // Замена одного символа: расхожих байтов ≤ 2.
+                    let mut differences = 0usize;
+                    let mut rejected = false;
+                    for (a, b) in word_bytes.iter().zip(token_bytes) {
+                        if a != b {
+                            differences += 1;
+                            if differences > 2 {
+                                rejected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if rejected {
+                        continue;
+                    }
+                }
+                std::cmp::Ordering::Greater | std::cmp::Ordering::Less => {
+                    // Вставка/удаление одного символа: байтовый зазор ≤ 2,
+                    // строки совпадают до и после зазора. Побайтовое
+                    // совпадение хвостов валидного UTF-8 даёт ту же разбивку
+                    // на символы; нечестный зазор отсечётся полной проверкой.
+                    let gap = word_bytes.len().abs_diff(token_bytes.len());
+                    if gap > 2 {
+                        continue;
+                    }
+                    let (long, short) = if word_bytes.len() > token_bytes.len() {
+                        (word_bytes, token_bytes)
+                    } else {
+                        (token_bytes, word_bytes)
+                    };
+                    let split = long
+                        .iter()
+                        .zip(short)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(short.len());
+                    if long[split + gap..] != short[split..] {
+                        continue;
+                    }
+                }
+            }
+            word_chars.clear();
+            word_chars.extend(word.chars());
+            if let Some(substitution) = levenshtein1_edit(&chars, &word_chars) {
+                candidates.push(NeighborCandidate {
+                    word: word.clone(),
+                    weight: *weight,
+                    substitution,
+                });
+            }
+        }
+
+        candidates
+    }
+}
+
+/// Keep at most `max_words` entries with the highest weights; `None` or a
+/// limit above the map size leaves the map untouched.
+fn cap_words(words: HashMap<String, f32>, max_words: Option<usize>) -> HashMap<String, f32> {
+    let Some(max_words) = max_words else {
+        return words;
+    };
+    if words.len() <= max_words {
+        return words;
+    }
+
+    let mut entries: Vec<(String, f32)> = words.into_iter().collect();
+    entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    entries.truncate(max_words);
+    entries.into_iter().collect()
+}
+
 /// Lexicon error types
 #[derive(Debug, Clone)]
 pub enum LexiconError {
@@ -579,6 +918,57 @@ impl std::fmt::Display for LexiconError {
 
 impl std::error::Error for LexiconError {}
 
+/// Dictionary discovery settings supplied by the `[dictionaries]` config
+/// section and applied globally via [`configure`].
+///
+/// The lazily initialized global store reads them once at creation, so
+/// binaries must call [`configure`] before the first lexicon lookup.
+#[derive(Debug, Clone)]
+pub struct LexiconSettings {
+    /// `dictionaries.enable_external_dicts`: when `false` only the built-in
+    /// fallback words are used and no dictionary directory is searched.
+    pub external_enabled: bool,
+    /// `dictionaries.max_dict_words`: cap on words kept from each dictionary
+    /// file (highest weights win); `None` means unlimited.
+    pub max_dict_words: Option<usize>,
+    /// `dictionaries.dict_path` resolved to a directory; searched before the
+    /// built-in candidate chain.
+    pub configured_path: Option<PathBuf>,
+}
+
+impl Default for LexiconSettings {
+    fn default() -> Self {
+        // Defaults must preserve the historical behavior for binaries that
+        // never call `configure`: external dictionaries enabled, no limit,
+        // no config-provided override.
+        Self {
+            external_enabled: true,
+            max_dict_words: None,
+            configured_path: None,
+        }
+    }
+}
+
+static SETTINGS: Lazy<RwLock<LexiconSettings>> =
+    Lazy::new(|| RwLock::new(LexiconSettings::default()));
+
+/// Apply dictionary settings from the application config.
+///
+/// Must run before the first lexicon lookup: the global store initializes on
+/// first use and keeps the settings it saw at that moment.
+pub fn configure(settings: LexiconSettings) {
+    *SETTINGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+}
+
+pub(crate) fn current_settings() -> LexiconSettings {
+    SETTINGS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 fn push_candidate(candidates: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
     if seen.insert(path.clone()) {
         candidates.push(path);
@@ -596,9 +986,18 @@ fn collect_ancestor_candidates(
     }
 }
 
-fn dictionary_candidate_paths() -> Vec<PathBuf> {
+pub(crate) fn dictionary_candidate_paths(settings: &LexiconSettings) -> Vec<PathBuf> {
+    if !settings.external_enabled {
+        return Vec::new();
+    }
+
     let mut candidates = Vec::new();
     let mut seen = HashSet::new();
+
+    // dictionaries.dict_path has priority over the built-in search chain.
+    if let Some(path) = &settings.configured_path {
+        push_candidate(&mut candidates, &mut seen, path.clone());
+    }
 
     if let Some(path) = std::env::var_os("MYSWITCHER_DICT_DIR") {
         push_candidate(&mut candidates, &mut seen, PathBuf::from(path));
@@ -653,20 +1052,33 @@ fn dictionary_candidate_paths() -> Vec<PathBuf> {
 }
 
 // Global lexicon store - lazy initialized
-// Tries workspace/dev paths first, then packaged system paths.
+// Tries the config-provided path first, then workspace/dev paths, then
+// packaged system paths. Falls back to the built-in words when external
+// dictionaries are disabled or not found.
 pub(crate) static LEXICON: Lazy<LexiconStore> = Lazy::new(|| {
-    for path in dictionary_candidate_paths() {
-        if let Ok(store) = LexiconStore::load_from_path(path) {
-            return store;
-        }
-    }
-
-    LexiconStore::new()
+    let settings = current_settings();
+    let store = dictionary_candidate_paths(&settings)
+        .into_iter()
+        .find_map(|path| LexiconStore::load_from_path_limited(&path, settings.max_dict_words).ok())
+        .unwrap_or_else(LexiconStore::new);
+    // T5.1: парный словарь читается тем же одноразовым Lazy-путём — после
+    // первой инициализации лексикона готовы все словари (en/ru_dict.json и
+    // pairs_ru_en.bin), и замер времени старта в тесте покрывает их вместе.
+    // Замыкание PAIR_DICTIONARY трогает только SETTINGS, рекурсии в LEXICON
+    // нет.
+    crate::pair_dictionary::preload();
+    store
 });
 
 /// Get word weight using global lexicon
 pub fn word_weight(layout: Layout, token: &str) -> f32 {
     LEXICON.word_weight(layout, token)
+}
+
+/// Кандидаты автокоррекции на расстоянии Левенштейна ≤1 (T2.5) по
+/// глобальному хранилищу словарей.
+pub(crate) fn levenshtein1_neighbors(layout: Layout, token: &str) -> Vec<NeighborCandidate> {
+    LEXICON.levenshtein1_neighbors(layout, token)
 }
 
 /// Get n-gram weight using global lexicon
@@ -686,10 +1098,11 @@ pub fn get_dictionary_stats() -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LexiconError, LexiconStore};
+    use super::{dictionary_candidate_paths, LexiconError, LexiconSettings, LexiconStore};
     use crate::models::Layout;
     use std::{
         fs,
+        path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -699,6 +1112,68 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("myswitcher-{name}-{unique}"))
+    }
+
+    #[test]
+    fn settings_with_external_disabled_skip_all_candidates() {
+        let settings = LexiconSettings {
+            external_enabled: false,
+            ..LexiconSettings::default()
+        };
+        assert!(dictionary_candidate_paths(&settings).is_empty());
+    }
+
+    #[test]
+    fn configured_dict_path_is_searched_before_builtin_chain() {
+        let settings = LexiconSettings {
+            configured_path: Some(PathBuf::from("/opt/my-dicts")),
+            ..LexiconSettings::default()
+        };
+        let candidates = dictionary_candidate_paths(&settings);
+        assert_eq!(
+            candidates.first().map(PathBuf::as_path),
+            Some(Path::new("/opt/my-dicts"))
+        );
+        // The built-in chain stays in place as a fallback.
+        assert!(candidates.len() > 1);
+    }
+
+    #[test]
+    fn max_dict_words_keeps_highest_weights() {
+        let dir = temp_dir("capped-dicts");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("en_dict.json"),
+            r#"{"words":{"aaa":1.0,"bbb":9.0,"ccc":5.0,"ddd":0.5},"ngrams":{}}"#,
+        )
+        .unwrap();
+
+        let store = LexiconStore::load_from_path_limited(&dir, Some(2)).unwrap();
+        let (en_words, _) = store.word_count();
+        assert_eq!(en_words, 2);
+        assert!(store.word_weight(Layout::EnUs, "bbb") > 0.0);
+        assert!(store.word_weight(Layout::EnUs, "ccc") > 0.0);
+        assert_eq!(store.word_weight(Layout::EnUs, "aaa"), 0.0);
+        assert_eq!(store.word_weight(Layout::EnUs, "ddd"), 0.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unlimited_load_keeps_all_words() {
+        let dir = temp_dir("unlimited-dicts");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("ru_dict.json"),
+            r#"{"words":{"привет":3.0,"мир":2.0},"ngrams":{}}"#,
+        )
+        .unwrap();
+
+        let store = LexiconStore::load_from_path(&dir).unwrap();
+        let (_, ru_words) = store.word_count();
+        assert_eq!(ru_words, 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -729,6 +1204,41 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // T5.1: суммарное время холодной загрузки словарей (en/ru_dict.json +
+    // pairs_ru_en.bin) — приёмка «≤1 с», жёсткая отсечка 2 с — запас на
+    // медленные CI-раннеры. Замеряется именно холодная загрузка с диска теми
+    // же загрузчиками, что выполняет Lazy-инициализация LEXICON: глобальные
+    // static-хранилища к моменту теста могут быть уже инициализированы
+    // параллельными тестами, и их «время загрузки» было бы нулевым.
+    #[test]
+    fn dictionary_load_time_within_budget() {
+        use std::time::{Duration, Instant};
+
+        let settings = LexiconSettings::default();
+        let directory = dictionary_candidate_paths(&settings)
+            .into_iter()
+            .find(|path| path.join("en_dict.json").is_file() || path.join("ru_dict.json").is_file())
+            .expect("bundled dictionaries directory must be discoverable");
+
+        let start = Instant::now();
+        let store = LexiconStore::load_from_path(&directory).expect("lexicon must load");
+        let pair = crate::pair_dictionary::PairDictionary::load_from_path(
+            &directory.join(crate::pair_dictionary::FILE_NAME),
+        )
+        .ok();
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "dictionary load took {elapsed:?}, cutoff is 2s (target 1s)"
+        );
+        let (en_words, ru_words) = store.word_count();
+        let pairs = pair.map(|dictionary| dictionary.len()).unwrap_or(0);
+        println!(
+            "dictionary cold load: {elapsed:?} (en={en_words} words, ru={ru_words} words, {pairs} pairs)"
+        );
+    }
+
     #[test]
     fn ngram_weight_handles_unicode_cyrillic_tokens() {
         let mut store = LexiconStore::new();
@@ -747,5 +1257,176 @@ mod tests {
         store.ru_words.insert("мир".to_string(), 2.4);
 
         assert!(store.word_weight(Layout::Ru, "привет мир") > 0.0);
+    }
+
+    // T2.5: поиск кандидатов на расстоянии Левенштейна ≤1.
+
+    fn neighbor<'a>(
+        neighbors: &'a [super::NeighborCandidate],
+        word: &str,
+    ) -> &'a super::NeighborCandidate {
+        neighbors
+            .iter()
+            .find(|candidate| candidate.word == word)
+            .unwrap_or_else(|| panic!("expected neighbor {word}, got {neighbors:?}"))
+    }
+
+    #[test]
+    fn levenshtein_neighbors_cover_substitution_extra_and_missing_char() {
+        let mut store = LexiconStore::new();
+        store.en_words.insert("hello".to_string(), 9.0);
+        store.en_words.insert("help".to_string(), 7.5);
+        store.ru_words.insert("для".to_string(), 7.4);
+        store.ru_words.insert("мир".to_string(), 6.5);
+
+        // Замена одного символа.
+        let neighbors = store.levenshtein1_neighbors(Layout::EnUs, "hellp");
+        assert_eq!(neighbor(&neighbors, "hello").substitution, Some(('p', 'o')));
+
+        // Лишняя буква (внутри и в начале токена) — замены нет.
+        let neighbors = store.levenshtein1_neighbors(Layout::EnUs, "helllo");
+        assert_eq!(neighbor(&neighbors, "hello").substitution, None);
+        let neighbors = store.levenshtein1_neighbors(Layout::EnUs, "hhello");
+        assert_eq!(neighbor(&neighbors, "hello").substitution, None);
+
+        // Пропущенная буква (ждля → для).
+        let neighbors = store.levenshtein1_neighbors(Layout::Ru, "ждля");
+        assert_eq!(neighbor(&neighbors, "для").substitution, None);
+
+        // Известное слово само себе соседом не возвращается.
+        assert!(store.levenshtein1_neighbors(Layout::Ru, "мир").is_empty());
+    }
+
+    #[test]
+    fn levenshtein_neighbors_skip_words_below_min_weight() {
+        let mut store = LexiconStore::new();
+        // Оба слова на расстоянии 1 от токена «редкиу» (замена последней
+        // буквы), но у «редкий» вес ниже порога.
+        store.ru_words.insert("редкий".to_string(), 2.0);
+        store.ru_words.insert("редкие".to_string(), 7.0);
+
+        let neighbors = store.levenshtein1_neighbors(Layout::Ru, "редкиу");
+        assert!(!neighbors.iter().any(|candidate| candidate.word == "редкий"));
+        assert!(neighbors.iter().any(|candidate| candidate.word == "редкие"));
+    }
+
+    #[test]
+    fn levenshtein_neighbors_normalize_case_and_yo() {
+        let mut store = LexiconStore::new();
+        store.en_words.insert("HELLO".to_string(), 8.0);
+        store.ru_words.insert("ёлка".to_string(), 7.0);
+
+        // Ключ "HELLO" нормализуется в индекс как "hello".
+        let neighbors = store.levenshtein1_neighbors(Layout::EnUs, "hellp");
+        assert!(neighbors.iter().any(|candidate| candidate.word == "hello"));
+
+        // "ёлка" индексируется как "елка" (ё→е), "елки" — сосед.
+        let neighbors = store.levenshtein1_neighbors(Layout::Ru, "елки");
+        assert!(neighbors.iter().any(|candidate| candidate.word == "елка"));
+    }
+
+    #[test]
+    fn levenshtein_neighbors_respect_length_bounds() {
+        let mut store = LexiconStore::new();
+        // 12 символов — граница; сосед длиной 13 должен находиться.
+        store.en_words.insert("abcdefghijkl".to_string(), 8.0);
+        store.en_words.insert("abcdefghijklx".to_string(), 8.0);
+
+        let neighbors = store.levenshtein1_neighbors(Layout::EnUs, "abcdefghijkl");
+        assert!(neighbors
+            .iter()
+            .any(|candidate| candidate.word == "abcdefghijklx"));
+
+        // Токен длиннее границы — поиск не выполняется вовсе.
+        assert!(store
+            .levenshtein1_neighbors(Layout::EnUs, "abcdefghijklm")
+            .is_empty());
+        assert!(store.levenshtein1_neighbors(Layout::EnUs, "a").is_empty());
+    }
+
+    #[test]
+    fn levenshtein_neighbors_avoid_full_dictionary_scan() {
+        // T2.5: поиск не должен сканировать весь словарь на каждый кандидат.
+        // Строим словарь на 50k слов (все с весом ≥ порога — хуже реального
+        // случая, где квалифицированных слов ~35k) и меряем единичный поиск:
+        // отсечка — 10 мс на поиск.
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        let dir = temp_dir("levenshtein-perf");
+        fs::create_dir_all(&dir).unwrap();
+
+        const SYLLABLES: &[&str] = &[
+            "ba", "ce", "di", "fo", "gu", "ha", "ki", "lo", "me", "na", "po", "re", "si", "ta",
+            "vu", "ze", "ry", "wu", "xo", "ch", "ja", "ve", "mo", "lu", "pr", "st",
+        ];
+
+        let mut rng: u64 = 0x5EED_5EED;
+        // splitmix64: перемешивает все биты, младшие биты пригодны для mod
+        // (у простого LCG младшие биты циклятся с коротким периодом).
+        let next_random = |rng: &mut u64| {
+            *rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+
+        let mut words: HashMap<String, f32> = HashMap::new();
+        while words.len() < 50_000 {
+            let syllable_count = 2 + (next_random(&mut rng) as usize) % 4;
+            let mut word = String::new();
+            for _ in 0..syllable_count {
+                word.push_str(SYLLABLES[(next_random(&mut rng) as usize) % SYLLABLES.len()]);
+            }
+            word.truncate(10);
+            words
+                .entry(word)
+                .or_insert_with(|| 6.5 + (next_random(&mut rng) % 200) as f32 / 100.0);
+        }
+
+        let payload: String = words
+            .iter()
+            .map(|(word, weight)| format!("\"{}\":{:.2}", word, weight))
+            .collect::<Vec<_>>()
+            .join(",");
+        fs::write(
+            dir.join("en_dict.json"),
+            format!("{{\"words\":{{{}}},\"ngrams\":{{}}}}", payload),
+        )
+        .unwrap();
+
+        let store = LexiconStore::load_from_path(&dir).unwrap();
+        // Прогрев: строит индекс, в замер не входит.
+        store.levenshtein1_neighbors(Layout::EnUs, "warmup");
+
+        let sample: Vec<String> = words.keys().take(200).cloned().collect();
+        let mut worst = Duration::ZERO;
+        for word in &sample {
+            // Подмена последней буквы: сосед на расстоянии 1 гарантирован.
+            let mut token = word.clone();
+            let last = token.len() - 1;
+            token.replace_range(last.., "q");
+
+            let start = Instant::now();
+            let neighbors = store.levenshtein1_neighbors(Layout::EnUs, &token);
+            worst = worst.max(start.elapsed());
+
+            assert!(
+                neighbors.iter().any(|candidate| &candidate.word == word),
+                "expected neighbor {word} for token {token}"
+            );
+        }
+
+        assert!(
+            worst < Duration::from_millis(10),
+            "levenshtein search took {worst:?}, cutoff is 10ms"
+        );
+        println!(
+            "levenshtein search worst: {worst:?} over {} tokens (50k-word dict)",
+            sample.len()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

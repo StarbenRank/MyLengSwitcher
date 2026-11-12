@@ -1,0 +1,8 @@
+myswitcher (0.1.0-1) unstable; urgency=medium
+
+  * Initial release.
+  * X11 zero-privilege capture via XRecord.
+  * Wayland support: KDE, GNOME, Sway, Hyprland.
+  * Universal layout support.
+
+ -- MySwitcher Team <team@myswitcher.dev>  Fri, 01 May 2026 18:00:00 +0500

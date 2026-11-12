@@ -75,6 +75,12 @@ impl DaemonStats {
         self.selected_text_conversions = self.selected_text_conversions.saturating_add(1);
     }
 
+    /// Record a backend failure: the layout backend could not perform the
+    /// requested switch (verify-поллинг T1.4 исчерпал ретраи).
+    pub fn record_backend_failure(&mut self) {
+        self.backend_failures = self.backend_failures.saturating_add(1);
+    }
+
     /// Record keystrokes for crash recovery tracking.
     pub fn record_keystrokes(&mut self, count: u64) {
         self.total_keystrokes = self.total_keystrokes.saturating_add(count);
@@ -103,5 +109,31 @@ impl DaemonStats {
             false_positives: self.false_positives,
             uptime_seconds: self.uptime_seconds(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_keystrokes_accumulates_and_reaches_snapshot() {
+        let mut stats = DaemonStats::default();
+        assert_eq!(stats.total_keystrokes, 0);
+
+        stats.record_keystrokes(1);
+        stats.record_keystrokes(41);
+        assert_eq!(stats.total_keystrokes, 42);
+        assert_eq!(stats.snapshot().total_keystrokes, 42);
+    }
+
+    #[test]
+    fn record_keystrokes_saturates_instead_of_overflowing() {
+        let mut stats = DaemonStats {
+            total_keystrokes: u64::MAX,
+            ..DaemonStats::default()
+        };
+        stats.record_keystrokes(10);
+        assert_eq!(stats.total_keystrokes, u64::MAX);
     }
 }

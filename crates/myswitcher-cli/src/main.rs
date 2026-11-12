@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use myswitcher_config::{load_learning, AppConfig, AppPaths};
-use myswitcher_core::{keyboard, DecisionContext, DecisionEngine, FieldKind, Layout};
+use myswitcher_core::{
+    keyboard, lexicon, DecisionContext, DecisionEngine, FieldKind, Layout, UserRuleTarget,
+};
 use myswitcher_ipc::{request, ClientRequest};
 use myswitcher_platform::{probe_platform, PlatformDiagnostics, SessionType, SupportLevel};
 use serde_json::json;
@@ -35,10 +37,24 @@ enum Command {
     Status,
     Stats,
     Reload,
+    Shutdown,
     Doctor,
     ToggleAuto {
         enabled: bool,
     },
+    /// Добавить правило пользователя (T2.3): слово принудительно
+    /// перекладывается в целевую раскладку.
+    UserRuleAdd {
+        word: String,
+        #[arg(long, value_enum, default_value_t = LayoutArg::Ru)]
+        target: LayoutArg,
+    },
+    /// Удалить правило пользователя по слову.
+    UserRuleRemove {
+        word: String,
+    },
+    /// Показать правила пользователя.
+    UserRuleList,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -52,6 +68,15 @@ impl From<LayoutArg> for Layout {
         match value {
             LayoutArg::EnUs => Layout::EnUs,
             LayoutArg::Ru => Layout::Ru,
+        }
+    }
+}
+
+impl From<LayoutArg> for UserRuleTarget {
+    fn from(value: LayoutArg) -> Self {
+        match value {
+            LayoutArg::EnUs => UserRuleTarget::En,
+            LayoutArg::Ru => UserRuleTarget::Ru,
         }
     }
 }
@@ -88,6 +113,9 @@ async fn main() -> Result<()> {
         .clone()
         .unwrap_or_else(|| paths.config_path.clone());
     let config = AppConfig::load_or_default(&config_path)?;
+    // Local commands (convert --local) score tokens with the engine, so the
+    // dictionary settings must be applied before the first lookup.
+    lexicon::configure(config.dictionaries.lexicon_settings(&paths.data_dir));
     let socket_path = args.socket.clone().unwrap_or_else(|| {
         config
             .backend
@@ -136,6 +164,10 @@ async fn main() -> Result<()> {
             let response = request(&socket_path, &ClientRequest::ReloadConfig).await?;
             println!("{}", serde_json::to_string_pretty(&response)?);
         }
+        Command::Shutdown => {
+            let response = request(&socket_path, &ClientRequest::Shutdown).await?;
+            println!("{}", serde_json::to_string_pretty(&response)?);
+        }
         Command::Doctor => {
             let diagnostics = probe_platform(config.backend.mode, Some(&config.backend));
             let setup_recommendations = doctor_recommendations(&paths, &diagnostics);
@@ -153,6 +185,27 @@ async fn main() -> Result<()> {
         }
         Command::ToggleAuto { enabled } => {
             let response = request(&socket_path, &ClientRequest::SetAutoSwitch { enabled }).await?;
+            println!("{}", serde_json::to_string_pretty(&response)?);
+        }
+        // T2.3: CRUD словаря пользователя — только через демона, локального
+        // пути нет (хранилище принадлежит демону).
+        Command::UserRuleAdd { word, target } => {
+            let response = request(
+                &socket_path,
+                &ClientRequest::UserRuleAdd {
+                    word,
+                    target: target.into(),
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&response)?);
+        }
+        Command::UserRuleRemove { word } => {
+            let response = request(&socket_path, &ClientRequest::UserRuleRemove { word }).await?;
+            println!("{}", serde_json::to_string_pretty(&response)?);
+        }
+        Command::UserRuleList => {
+            let response = request(&socket_path, &ClientRequest::UserRuleList).await?;
             println!("{}", serde_json::to_string_pretty(&response)?);
         }
     }

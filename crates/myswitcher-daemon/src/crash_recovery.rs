@@ -9,8 +9,9 @@
 //!
 //! The crash recovery system works as follows:
 //!
-//! 1. **Periodic Saving**: Every 5 seconds, the current daemon state is
-//!    serialized to `~/.local/state/myswitcher/crash_state.json`.
+//! 1. **Periodic Saving**: Every 30 seconds (`CRASH_SAVE_INTERVAL` in
+//!    `main.rs`), the current daemon state is serialized to
+//!    `~/.local/state/myswitcher/crash_state.json`.
 //!
 //! 2. **Crash Detection**: On startup, the daemon checks for the presence
 //!    of a crash state file. If found, it indicates a previous crash.

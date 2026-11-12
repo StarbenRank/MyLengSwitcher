@@ -1,18 +1,32 @@
 mod app;
+mod settings;
+mod theme;
+mod tray;
 
 use anyhow::Result;
 use app::MySwitcherGui;
 use eframe::egui;
 
 fn main() -> Result<()> {
+    // tray-icon на Linux строит меню через libappindicator/muda (GTK):
+    // без gtk::init() создание Menu паникует («GTK has not been initialized»).
+    #[cfg(target_os = "linux")]
+    gtk::init().map_err(|e| anyhow::anyhow!("GTK init failed: {e}"))?;
+
+    // Системные декорации (как у Caramba: свой титлбар с кнопками) —
+    // перетаскивание и закрытие делает композитор, кастомный drag больше
+    // не нужен и не захватывает окно по клику. Прозрачность выключена:
+    // на KDE Wayland она оставляла мусор в пикселях за границами окна.
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, 860.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([640.0, 600.0])
+            .with_resizable(false),
         ..eframe::NativeOptions::default()
     };
     let app = MySwitcherGui::bootstrap()?;
 
     eframe::run_native(
-        "MySwitcher Settings",
+        "MySwitcher",
         options,
         Box::new(move |_cc| Ok(Box::new(app))),
     )

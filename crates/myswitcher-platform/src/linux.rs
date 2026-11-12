@@ -18,7 +18,7 @@ impl From<BackendMode> for BackendKind {
         match value {
             BackendMode::StdinDemo => Self::StdinDemo,
             BackendMode::Evdev => Self::Evdev,
-            BackendMode::X11 => Self::X11,
+            BackendMode::X11 | BackendMode::X11Capture => Self::X11,
             BackendMode::Wayland => Self::Wayland,
         }
     }

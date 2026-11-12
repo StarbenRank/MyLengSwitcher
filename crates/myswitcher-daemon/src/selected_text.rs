@@ -53,7 +53,7 @@ pub fn prepare_selected_text_conversion(
     let decision = app.process_token(
         &selection,
         DecisionContext {
-            active_layout: app.active_layout,
+            active_layout: app.active_layout.clone(),
             previous_token: None,
             app_name: active_window
                 .as_ref()
@@ -73,12 +73,15 @@ pub fn prepare_selected_text_conversion(
         .replacement
         .clone()
         .unwrap_or_else(|| selection.clone());
-    let target_layout = decision.target_layout.unwrap_or(app.active_layout);
+    let target_layout = decision
+        .target_layout
+        .clone()
+        .unwrap_or_else(|| app.active_layout.clone());
 
     if replacement != selection {
         let _ = backend.set_selection(&replacement);
         let _ = backend.set_clipboard(&replacement);
-        app.observe_manual_correction(&selection, &replacement, target_layout, &decision);
+        app.observe_manual_correction(&selection, &replacement, target_layout.clone(), &decision);
     }
 
     app.stats.record_selected_text_conversion();
@@ -124,6 +127,7 @@ mod tests {
             config,
             config_path: PathBuf::from("/tmp/myswitcher_test/config.toml"),
             paths,
+            user_rules_path: PathBuf::from("/tmp/myswitcher_test/user_rules.json"),
             engine: myswitcher_core::DecisionEngine::new(
                 EngineConfig::default(),
                 ExceptionSet::default(),
@@ -134,6 +138,8 @@ mod tests {
             active_layout: Layout::EnUs,
             backend_name: "test".to_string(),
             last_error: None,
+            sounds_spawned: 0,
+            notifications: None,
             hotkeys,
             runtime_dirty: false,
             config_dirty: false,

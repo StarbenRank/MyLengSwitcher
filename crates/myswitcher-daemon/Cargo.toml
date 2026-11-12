@@ -21,6 +21,12 @@ tempfile = "3.10"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Popup-уведомление об автозамене (T3.1): org.freedesktop.Notifications,
+# blocking API в выделенном потоке (см. notifications.rs; тот же подход,
+# что у kde.rs в myswitcher-platform).
+zbus = { version = "4.0" }
+
 myswitcher-config = { path = "../myswitcher-config" }
 myswitcher-core = { path = "../myswitcher-core" }
 myswitcher-ipc = { path = "../myswitcher-ipc" }

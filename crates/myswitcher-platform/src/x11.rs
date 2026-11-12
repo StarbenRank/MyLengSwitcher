@@ -1,18 +1,26 @@
-use std::process::Command;
+use std::{
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
 
 use anyhow::{anyhow, Context, Result};
 use myswitcher_core::Layout;
 use x11rb::{
     connection::Connection,
     properties::WmClass,
-    protocol::{xkb, xproto, xproto::AtomEnum},
+    protocol::{xkb, xproto, xproto::AtomEnum, Event},
     rust_connection::RustConnection,
 };
 
 use crate::layout::LayoutController;
 
 enum X11Backend {
-    Xkb(RustConnection),
+    Xkb(Box<RustConnection>),
     Command,
 }
 
@@ -35,7 +43,7 @@ impl Default for X11LayoutController {
 impl X11LayoutController {
     pub fn new() -> Self {
         let backend = connect_xkb_backend()
-            .map(X11Backend::Xkb)
+            .map(|conn| X11Backend::Xkb(Box::new(conn)))
             .unwrap_or(X11Backend::Command);
         Self { backend }
     }
@@ -44,22 +52,7 @@ impl X11LayoutController {
 pub fn query_active_window_identity() -> Result<Option<X11WindowIdentity>> {
     let (conn, screen_num) =
         RustConnection::connect(None).context("failed to connect to X11 server")?;
-    let Some(window) = active_window(&conn, screen_num)? else {
-        return Ok(None);
-    };
-
-    let Some(wm_class) = WmClass::get(&conn, window)
-        .context("failed to request WM_CLASS")?
-        .reply()
-        .context("failed to read WM_CLASS")?
-    else {
-        return Ok(None);
-    };
-
-    Ok(Some(X11WindowIdentity {
-        instance: decode_wm_class_part(wm_class.instance()),
-        class: decode_wm_class_part(wm_class.class()),
-    }))
+    active_window_identity(&conn, screen_num)
 }
 
 impl LayoutController for X11LayoutController {
@@ -108,24 +101,149 @@ fn current_layout_xkb(conn: &RustConnection) -> Result<Layout> {
     Ok(layout_from_group(u8::from(reply.group)))
 }
 
-fn active_window(conn: &RustConnection, screen_num: usize) -> Result<Option<xproto::Window>> {
-    let atom = xproto::intern_atom(conn, false, b"_NET_ACTIVE_WINDOW")
-        .context("failed to intern _NET_ACTIVE_WINDOW atom")?
-        .reply()
-        .context("failed to resolve _NET_ACTIVE_WINDOW atom")?
-        .atom;
-    let root = conn
-        .setup()
+fn root_window(conn: &RustConnection, screen_num: usize) -> Result<xproto::Window> {
+    conn.setup()
         .roots
         .get(screen_num)
-        .ok_or_else(|| anyhow!("X11 screen {screen_num} is not available"))?
-        .root;
+        .ok_or_else(|| anyhow!("X11 screen {screen_num} is not available"))
+        .map(|screen| screen.root)
+}
+
+fn intern_net_active_window(conn: &RustConnection) -> Result<xproto::Atom> {
+    xproto::intern_atom(conn, false, b"_NET_ACTIVE_WINDOW")
+        .context("failed to intern _NET_ACTIVE_WINDOW atom")?
+        .reply()
+        .context("failed to resolve _NET_ACTIVE_WINDOW atom")
+        .map(|reply| reply.atom)
+}
+
+/// Активное окно (EWMH `_NET_ACTIVE_WINDOW` root-окна). Значение 0
+/// (X11_WINDOW_NONE — фокус в переходном состоянии между окнами) читается
+/// как `None`.
+fn active_window(conn: &RustConnection, screen_num: usize) -> Result<Option<xproto::Window>> {
+    let root = root_window(conn, screen_num)?;
+    let atom = intern_net_active_window(conn)?;
     let reply = xproto::get_property(conn, false, root, atom, AtomEnum::WINDOW, 0, 1)
         .context("failed to request _NET_ACTIVE_WINDOW")?
         .reply()
         .context("failed to read _NET_ACTIVE_WINDOW")?;
 
-    Ok(reply.value32().and_then(|mut values| values.next()))
+    Ok(reply
+        .value32()
+        .and_then(|mut values| values.next())
+        .filter(|window| *window != 0))
+}
+
+/// Идентичность активного окна (WM_CLASS): контекст токена и логи.
+fn active_window_identity(
+    conn: &RustConnection,
+    screen_num: usize,
+) -> Result<Option<X11WindowIdentity>> {
+    let Some(window) = active_window(conn, screen_num)? else {
+        return Ok(None);
+    };
+
+    let Some(wm_class) = WmClass::get(conn, window)
+        .context("failed to request WM_CLASS")?
+        .reply()
+        .context("failed to read WM_CLASS")?
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(X11WindowIdentity {
+        instance: decode_wm_class_part(wm_class.instance()),
+        class: decode_wm_class_part(wm_class.class()),
+    }))
+}
+
+/// Интервал опроса очереди событий в потоке-наблюдателе фокуса. Блокирующее
+/// `wait_for_event` сделало бы флаг остановки неотзывчивым в простое, а
+/// латентность 50 мс для смены раскладки по фокусу незаметна.
+const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Запускает фоновый поток-наблюдатель смены активного окна (T4.1):
+/// подписка на `PropertyNotify` root-окна для `_NET_ACTIVE_WINDOW` (EWMH) —
+/// Linux-эквивалент WinEventHook FOREGROUND в Caramba. Колбэк вызывается на
+/// каждую смену активного окна; `None` — окно не сообщает WM_CLASS.
+/// Wayland-эквивалента не существует (ограничение описано в
+/// `capabilities::wayland_capabilities`).
+pub fn spawn_active_window_watcher(
+    stop: Arc<AtomicBool>,
+    on_focus_change: impl FnMut(Option<X11WindowIdentity>) + Send + 'static,
+) -> Result<()> {
+    let (conn, screen_num) = RustConnection::connect(None)
+        .context("failed to connect to X11 server for focus tracking")?;
+    thread::spawn(move || {
+        if let Err(error) = run_active_window_watcher(conn, screen_num, stop, on_focus_change) {
+            tracing::warn!("X11 active window watcher stopped: {error:#}");
+        }
+    });
+    Ok(())
+}
+
+fn run_active_window_watcher(
+    conn: RustConnection,
+    screen_num: usize,
+    stop: Arc<AtomicBool>,
+    mut on_focus_change: impl FnMut(Option<X11WindowIdentity>),
+) -> Result<()> {
+    let root = root_window(&conn, screen_num)?;
+    let atom = intern_net_active_window(&conn)?;
+
+    // PropertyChangeMask на root: менеджер окон обновляет _NET_ACTIVE_WINDOW
+    // при смене фокуса, каждое обновление доставляется как PropertyNotify.
+    xproto::change_window_attributes(
+        &conn,
+        root,
+        &xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::PROPERTY_CHANGE),
+    )
+    .context("failed to subscribe to root window property changes")?
+    .check()
+    .context("root window property subscription failed")?;
+    conn.flush().context("failed to flush X11 output buffer")?;
+
+    let mut last_window = active_window(&conn, screen_num).unwrap_or(None);
+    tracing::info!("X11 active window watcher started");
+
+    while !stop.load(Ordering::Relaxed) {
+        while let Some(event) = conn.poll_for_event().context("failed to poll X11 events")? {
+            if let Event::PropertyNotify(notify) = &event {
+                if notify.window != root || notify.atom != atom {
+                    continue;
+                }
+                let current = active_window(&conn, screen_num).unwrap_or(None);
+                if focus_change(&mut last_window, current) {
+                    let identity = active_window_identity(&conn, screen_num).unwrap_or(None);
+                    tracing::debug!(
+                        "active window changed: window={:#x}, class={:?}",
+                        current.unwrap_or(0),
+                        identity.as_ref().and_then(|item| item.class.clone())
+                    );
+                    on_focus_change(identity);
+                }
+            }
+        }
+        thread::sleep(FOCUS_POLL_INTERVAL);
+    }
+
+    tracing::info!("X11 active window watcher stopped");
+    Ok(())
+}
+
+/// Решает, считается ли переход `last → current` сменой активного окна.
+/// Отсутствие активного окна (0/X11_WINDOW_NONE) — переходное состояние:
+/// само по себе событием не считается, а запомненное окно не заменяется,
+/// чтобы возврат к тому же окну не сработал повторно.
+fn focus_change(last: &mut Option<xproto::Window>, current: Option<xproto::Window>) -> bool {
+    match current {
+        Some(window) => {
+            let changed = *last != Some(window);
+            *last = Some(window);
+            changed
+        }
+        None => false,
+    }
 }
 
 fn decode_wm_class_part(value: &[u8]) -> Option<String> {
@@ -141,6 +259,7 @@ fn switch_layout_xkb(conn: &RustConnection, layout: Layout) -> Result<()> {
     let group = match layout {
         Layout::EnUs => 0u8,
         Layout::Ru => 1u8,
+        Layout::Other(_) => 0u8,
     };
 
     xkb::latch_lock_state(
@@ -184,6 +303,7 @@ fn switch_layout_command(layout: Layout) -> Result<()> {
     let value = match layout {
         Layout::EnUs => "us",
         Layout::Ru => "ru",
+        Layout::Other(_) => "us",
     };
 
     let status = Command::new("setxkbmap")
@@ -208,7 +328,7 @@ fn layout_from_group(group: u8) -> Layout {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_wm_class_part, layout_from_group};
+    use super::{decode_wm_class_part, focus_change, layout_from_group};
     use myswitcher_core::Layout;
 
     #[test]
@@ -222,5 +342,30 @@ mod tests {
     fn decodes_wm_class_parts() {
         assert_eq!(decode_wm_class_part(b"kitty"), Some("kitty".to_string()));
         assert_eq!(decode_wm_class_part(b""), None);
+    }
+
+    /// Логика колбэка наблюдателя фокуса (T4.1) без X11: событием считается
+    /// только реальная смена окна; переходное отсутствие активного окна
+    /// (X11_WINDOW_NONE) не срабатывает и не затирает запомненное окно.
+    #[test]
+    fn focus_change_fires_only_on_real_window_switches() {
+        let mut last = Some(42u32);
+        // Смена окна — событие.
+        assert!(focus_change(&mut last, Some(43)));
+        assert_eq!(last, Some(43));
+        // То же окно повторно (повторные PropertyNotify от WM) — нет.
+        assert!(!focus_change(&mut last, Some(43)));
+        // Переходное отсутствие окна — не событие, запомненное окно сохранено.
+        assert!(!focus_change(&mut last, None));
+        assert_eq!(last, Some(43));
+        // Возврат к тому же окну после переходного — тоже нет.
+        assert!(!focus_change(&mut last, Some(43)));
+        // Возврат к предыдущему окну — событие.
+        assert!(focus_change(&mut last, Some(42)));
+
+        // Стартовое состояние без активного окна: появление окна — событие.
+        let mut last = None;
+        assert!(focus_change(&mut last, Some(7)));
+        assert_eq!(last, Some(7));
     }
 }

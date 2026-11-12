@@ -56,6 +56,7 @@ impl TinyModelClass {
         match layout {
             Layout::Ru => Self::ReplaceToRu,
             Layout::EnUs => Self::ReplaceToEn,
+            Layout::Other(_) => Self::Keep,
         }
     }
 
@@ -280,13 +281,13 @@ impl TinyAssistant {
         let probabilities = softmax(logits);
         let lr = learning_rate.clamp(0.001, 0.25);
 
-        for class_index in 0..CLASS_COUNT {
+        for (class_index, prob) in probabilities.iter().enumerate() {
             let expected = if class_index == label.index() {
                 1.0
             } else {
                 0.0
             };
-            let error = expected - probabilities[class_index];
+            let error = expected - prob;
             self.bias[class_index] += error * lr;
 
             for feature_index in 0..FEATURE_COUNT {

@@ -85,7 +85,6 @@ const EDITOR_HINTS: &[&str] = &[
     "kate",
     "micro",
     "nvim",
-    "nvim",
     "neovide",
     "pycharm",
     "rustrover",

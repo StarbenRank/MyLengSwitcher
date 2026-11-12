@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --workspace
+
+override_dh_auto_install:
+	install -D -m 755 target/release/myswitcherd debian/myswitcher/usr/bin/myswitcherd
+	install -D -m 755 target/release/myswitcher debian/myswitcher/usr/bin/myswitcher
+	install -D -m 755 target/release/myswitcher-gui debian/myswitcher/usr/bin/myswitcher-gui
+	install -D -m 644 assets/myswitcher.desktop debian/myswitcher/usr/share/applications/myswitcher.desktop
+	install -D -m 644 assets/icon.svg debian/myswitcher/usr/share/icons/hicolor/scalable/apps/myswitcher.svg
+	install -D -m 644 assets/default-config.toml debian/myswitcher/etc/myswitcher/config.toml
+	install -D -m 644 systemd/myswitcherd.service debian/myswitcher/usr/lib/systemd/user/myswitcherd.service
+	install -D -m 644 systemd/myswitcher-udev.rules debian/myswitcher/etc/udev/rules.d/99-myswitcher.rules
+
+override_dh_auto_clean:
+	cargo clean

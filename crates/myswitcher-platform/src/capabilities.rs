@@ -31,6 +31,7 @@ pub enum SupportLevel {
 #[serde(rename_all = "snake_case")]
 pub enum WaylandFlavor {
     Kde,
+    Gnome,
     Sway,
     Hyprland,
     Generic,
@@ -88,6 +89,8 @@ pub fn detect_wayland_flavor() -> Option<WaylandFlavor> {
 
     if is_kde_session() {
         Some(WaylandFlavor::Kde)
+    } else if is_gnome_session() {
+        Some(WaylandFlavor::Gnome)
     } else if env::var_os("SWAYSOCK").is_some() {
         Some(WaylandFlavor::Sway)
     } else if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
@@ -95,6 +98,12 @@ pub fn detect_wayland_flavor() -> Option<WaylandFlavor> {
     } else {
         Some(WaylandFlavor::Generic)
     }
+}
+
+pub fn is_gnome_session() -> bool {
+    desktop_environment()
+        .map(|value| value.to_ascii_lowercase().contains("gnome"))
+        .unwrap_or(false)
 }
 
 pub fn is_kde_session() -> bool {
@@ -187,6 +196,7 @@ pub fn probe_clipboard_capability() -> ClipboardCapability {
         Some(ClipboardBackend::Xclip) => "xclip primary selection backend detected".to_string(),
         Some(ClipboardBackend::Xsel) => "xsel primary selection backend detected".to_string(),
         Some(ClipboardBackend::WlClipboard) => "wl-clipboard backend detected".to_string(),
+        Some(ClipboardBackend::Arboard) => "arboard native clipboard backend detected".to_string(),
         None => "no supported clipboard backend detected (xclip/xsel/wl-copy+wl-paste)".to_string(),
     };
 
@@ -229,6 +239,17 @@ fn resolve_backend_capabilities(
                 )
             } else {
                 x11_capabilities(session_type, clipboard)
+            }
+        }
+        BackendMode::X11Capture => {
+            if backend.map(|item| !item.enable_x11).unwrap_or(false) {
+                disabled_backend_capabilities(
+                    "x11-capture-disabled",
+                    "X11 backend is disabled by configuration (backend.enable_x11=false)",
+                    clipboard,
+                )
+            } else {
+                x11_capture_capabilities(session_type, clipboard)
             }
         }
         BackendMode::Wayland => {
@@ -308,6 +329,47 @@ fn x11_capabilities(
     }
 }
 
+fn x11_capture_capabilities(
+    session_type: SessionType,
+    clipboard: &ClipboardCapability,
+) -> BackendCapabilities {
+    if session_type != SessionType::X11 {
+        return BackendCapabilities {
+            backend_name: "x11-capture-unavailable".to_string(),
+            support_level: SupportLevel::Unsupported,
+            layout_query: false,
+            layout_switch: false,
+            raw_input_capture: false,
+            text_injection: false,
+            active_window_info: false,
+            clipboard_selection: clipboard.available,
+            requires_input_devices: false,
+            notes: vec!["X11 capture backend requested outside an X11 session".to_string()],
+        };
+    }
+
+    BackendCapabilities {
+        backend_name: "x11-capture".to_string(),
+        support_level: SupportLevel::Full,
+        layout_query: true,
+        layout_switch: true,
+        raw_input_capture: true,
+        text_injection: true,
+        active_window_info: true,
+        clipboard_selection: clipboard.available,
+        requires_input_devices: false,
+        notes: vec![
+            "Zero-privilege X11 capture via RECORD extension with XTest injection".to_string(),
+        ],
+    }
+}
+
+/// Ограничение Wayland (T4.1, паритет Caramba #8): глобально активное окно
+/// протоколом не передаётся — события смены фокуса недоступны. Сброс слова
+/// по фокусу и `features.switch_to_en_on_focus` работают только в X11
+/// (PropertyNotify `_NET_ACTIVE_WINDOW`, см. `x11::spawn_active_window_watcher`).
+const WAYLAND_FOCUS_LIMITATION: &str = "window focus change events are unavailable on Wayland: focus-based token reset and features.switch_to_en_on_focus require X11";
+
 fn wayland_capabilities(
     backend: Option<&BackendConfig>,
     clipboard: &ClipboardCapability,
@@ -323,7 +385,10 @@ fn wayland_capabilities(
             active_window_info: false,
             clipboard_selection: clipboard.available,
             requires_input_devices: false,
-            notes: vec!["Wayland backend requested outside a Wayland session".to_string()],
+            notes: vec![
+                "Wayland backend requested outside a Wayland session".to_string(),
+                WAYLAND_FOCUS_LIMITATION.to_string(),
+            ],
         };
     };
 
@@ -352,6 +417,30 @@ fn wayland_capabilities(
                             .map(|item| item.kde_dbus_service.as_str())
                             .unwrap_or("org.kde.keyboard")
                     ),
+                    WAYLAND_FOCUS_LIMITATION.to_string(),
+                ],
+            }
+        }
+        WaylandFlavor::Gnome => {
+            let has_gsettings = command_exists("gsettings");
+            BackendCapabilities {
+                backend_name: "gnome-gsettings".to_string(),
+                support_level: if has_gsettings {
+                    SupportLevel::Partial
+                } else {
+                    SupportLevel::ManualOnly
+                },
+                layout_query: has_gsettings,
+                layout_switch: has_gsettings,
+                raw_input_capture: false,
+                text_injection: false,
+                active_window_info: false,
+                clipboard_selection: clipboard.available,
+                requires_input_devices: false,
+                notes: vec![
+                    "GNOME Wayland layout control via gsettings org.gnome.desktop.input-sources"
+                        .to_string(),
+                    WAYLAND_FOCUS_LIMITATION.to_string(),
                 ],
             }
         }
@@ -371,6 +460,7 @@ fn wayland_capabilities(
             requires_input_devices: false,
             notes: vec![
                 "Sway support is compositor-specific and limited to layout switching".to_string(),
+                WAYLAND_FOCUS_LIMITATION.to_string(),
             ],
         },
         WaylandFlavor::Hyprland => BackendCapabilities {
@@ -390,6 +480,7 @@ fn wayland_capabilities(
             notes: vec![
                 "Hyprland support is compositor-specific and limited to layout switching"
                     .to_string(),
+                WAYLAND_FOCUS_LIMITATION.to_string(),
             ],
         },
         WaylandFlavor::Generic => BackendCapabilities {
@@ -402,7 +493,10 @@ fn wayland_capabilities(
             active_window_info: false,
             clipboard_selection: clipboard.available,
             requires_input_devices: false,
-            notes: vec!["Generic Wayland has no trustworthy global hook or layout API".to_string()],
+            notes: vec![
+                "Generic Wayland has no trustworthy global hook or layout API".to_string(),
+                WAYLAND_FOCUS_LIMITATION.to_string(),
+            ],
         },
     }
 }

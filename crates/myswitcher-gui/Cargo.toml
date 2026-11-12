@@ -9,6 +9,7 @@ rust-version.workspace = true
 anyhow.workspace = true
 eframe.workspace = true
 egui.workspace = true
+gtk.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tray-icon.workspace = true

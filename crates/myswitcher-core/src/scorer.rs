@@ -62,15 +62,15 @@ fn mapped_cyrillic_ratio(token: &str, layout: Layout) -> f32 {
 
 pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> ScoreBreakdown {
     let alpha_len = keyboard::alphabetic_len(token);
-    let lexicon_score = lexicon::word_weight(layout, token);
-    let ngram_score = lexicon::ngram_weight(layout, token);
-    let script_score = keyboard::script_match_bonus(token, layout);
-    let learning_score = learning.boost_for(token, layout);
+    let lexicon_score = lexicon::word_weight(layout.clone(), token);
+    let ngram_score = lexicon::ngram_weight(layout.clone(), token);
+    let script_score = keyboard::script_match_bonus(token, layout.clone());
+    let learning_score = learning.boost_for(token, layout.clone());
     let length_score = (alpha_len.min(12) as f32) * 0.12;
 
     // P2 FIX: Bonus for long tokens that become mostly Cyrillic when mapped to Russian
     // This helps detect phrases typed in wrong layout (e.g., "zcvjnhfybvt" → "ясмотрюаниме")
-    let mapped_cyrillic_bonus = if alpha_len >= 6 && layout == Layout::Ru {
+    let mapped_cyrillic_bonus = if alpha_len >= 6 && layout == Layout::Ru.clone() {
         let ratio = mapped_cyrillic_ratio(token, layout);
         if ratio >= 0.7 {
             // 70%+ becomes Cyrillic → strong bonus based on length

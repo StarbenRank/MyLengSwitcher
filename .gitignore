@@ -8,4 +8,5 @@
 /dist
 /tmp
 .DS_Store
-/.codex
+/.qwen
+/.myswitcher-portable

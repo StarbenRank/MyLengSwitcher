@@ -182,9 +182,9 @@ mod tests {
 
         assert_eq!(
             flip_tray_toggle(&mut config, TrayAction::ToggleNotifications),
-            Some(false)
+            Some(true)
         );
-        assert!(!config.notifications.enabled);
+        assert!(config.notifications.enabled);
 
         // Не-тумблерные действия конфиг не трогают.
         assert_eq!(

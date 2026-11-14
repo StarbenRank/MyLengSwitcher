@@ -803,7 +803,12 @@ mod tests {
     const HOLD_CANCEL: Duration = Duration::from_millis(750);
 
     /// Полный тап для SingleShiftDetector: нажатие и отпускание Shift.
-    fn single_tap(detector: &mut SingleShiftDetector, base: Instant, press_ms: u64, release_ms: u64) {
+    fn single_tap(
+        detector: &mut SingleShiftDetector,
+        base: Instant,
+        press_ms: u64,
+        release_ms: u64,
+    ) {
         detector.on_shift_press(at(base, press_ms));
         detector.on_shift_release(at(base, release_ms), HOLD_CANCEL);
     }

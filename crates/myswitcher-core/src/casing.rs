@@ -10,11 +10,18 @@ pub enum CasePattern {
 }
 
 pub fn detect_pattern(token: &str) -> CasePattern {
-    if token.is_empty() {
+    // Учитываем только буквенные графемы: пунктуация (и прочие не-буквы)
+    // внутри токена не влияет на классификацию. Иначе «слово,» или
+    // «h,jctfq.» попадают в Mixed, а через classify_token — в MixedScript,
+    // и конвертация блокируется на пустом месте.
+    let graphemes: Vec<&str> = UnicodeSegmentation::graphemes(token, true)
+        .filter(|item| item.chars().any(char::is_alphabetic))
+        .collect();
+
+    if graphemes.is_empty() {
         return CasePattern::Lower;
     }
 
-    let graphemes: Vec<&str> = UnicodeSegmentation::graphemes(token, true).collect();
     let upper = graphemes
         .iter()
         .filter(|item| item.chars().all(|ch| ch.is_uppercase()))
@@ -86,4 +93,47 @@ pub fn apply_case_pattern(source: &str, corrected: &str) -> String {
 
 pub fn case_changed(source: &str, corrected: &str) -> bool {
     source != corrected && source.to_lowercase() == corrected.to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_pattern, CasePattern};
+
+    #[test]
+    fn punctuation_does_not_make_token_mixed() {
+        // Пунктуация в токене не влияет на классификацию: буквенная часть
+        // определяет регистр целиком.
+        assert_eq!(detect_pattern("слово,"), CasePattern::Lower);
+        assert_eq!(detect_pattern("слово."), CasePattern::Lower);
+        assert_eq!(detect_pattern("(слово)"), CasePattern::Lower);
+        assert_eq!(detect_pattern(",слово"), CasePattern::Lower);
+        // Типичный wrong-layout токен с запятой и точкой (б/ю на EN-раскладке).
+        assert_eq!(detect_pattern("h,jctfq."), CasePattern::Lower);
+    }
+
+    #[test]
+    fn letter_patterns_are_preserved() {
+        assert_eq!(detect_pattern("привет"), CasePattern::Lower);
+        assert_eq!(detect_pattern("ПРИВЕТ"), CasePattern::Upper);
+        assert_eq!(detect_pattern("Привет"), CasePattern::Title);
+        assert_eq!(detect_pattern("HEllo"), CasePattern::DoubleCaps);
+        // Смешение регистров в самих буквах по-прежнему Mixed.
+        assert_eq!(detect_pattern("пРивет"), CasePattern::Mixed);
+    }
+
+    #[test]
+    fn leading_punctuation_does_not_hide_title_case() {
+        // Первая буквенная графема, а не первый символ токена.
+        assert_eq!(detect_pattern(".Привет"), CasePattern::Title);
+        assert_eq!(detect_pattern("\"ПРИВЕТ\""), CasePattern::Upper);
+    }
+
+    #[test]
+    fn token_without_letters_is_lower() {
+        // Небуквенные токены (пунктуация, цифры) без регистра — Lower,
+        // как и пустой токен.
+        assert_eq!(detect_pattern(","), CasePattern::Lower);
+        assert_eq!(detect_pattern("123"), CasePattern::Lower);
+        assert_eq!(detect_pattern(""), CasePattern::Lower);
+    }
 }

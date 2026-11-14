@@ -55,6 +55,16 @@ pub struct DecisionContext {
     pub window_class: Option<String>,
     pub field_kind: FieldKind,
     pub manual: bool,
+    /// K7: внутренний флаг демона «форсировать переложение в противоположную
+    /// раскладку» — ставится только путями ручной конвертации последнего
+    /// слова (DoubleShift-обработчик и hotkey-путь `trigger_last_word_conversion`);
+    /// ConvertSelection и авто-режим его не ставят. Движок при
+    /// `manual && force_relayout` обходит AlreadyBestCandidate и пороги
+    /// скоринга и перекладывает валидное слово принудительно. Через
+    /// serde не передаётся (`skip`, при десериализации всегда `false`) —
+    /// флаг выставляет сам демон, а не клиент по проводу.
+    #[serde(skip)]
+    pub force_relayout: bool,
 }
 
 impl Default for DecisionContext {
@@ -66,6 +76,7 @@ impl Default for DecisionContext {
             window_class: None,
             field_kind: FieldKind::Normal,
             manual: false,
+            force_relayout: false,
         }
     }
 }

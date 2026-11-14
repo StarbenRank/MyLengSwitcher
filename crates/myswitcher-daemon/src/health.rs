@@ -9,27 +9,6 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
-/// Statistics about backend health state.
-#[derive(Debug, Clone)]
-pub struct HealthStats {
-    /// Time of the last successful event.
-    pub last_event_time: Option<Instant>,
-    /// Total number of errors since creation.
-    pub error_count: u32,
-    /// Number of consecutive failures.
-    pub consecutive_failures: u32,
-    /// Current health status.
-    pub is_healthy: bool,
-    /// Maximum allowed consecutive failures before unhealthy.
-    pub max_failures: u32,
-    /// Timeout duration for considering backend unhealthy.
-    pub timeout: Duration,
-    /// Total number of recovery attempts performed.
-    pub recovery_attempts: u32,
-    /// Number of recovery attempts that reported success.
-    pub successful_recoveries: u32,
-}
-
 /// Backend health tracker with automatic failure detection.
 ///
 /// Tracks backend health based on:
@@ -49,8 +28,6 @@ struct HealthInner {
     consecutive_failures: u32,
     max_failures: u32,
     timeout: Duration,
-    recovery_attempts: u32,
-    successful_recoveries: u32,
 }
 
 impl BackendHealth {
@@ -93,8 +70,6 @@ impl BackendHealth {
                 consecutive_failures: 0,
                 max_failures,
                 timeout: Duration::from_millis(timeout_ms),
-                recovery_attempts: 0,
-                successful_recoveries: 0,
             })),
         }
     }
@@ -129,25 +104,6 @@ impl BackendHealth {
     pub fn is_healthy(&self) -> bool {
         let inner = self.inner.lock();
         self.is_healthy_inner(&inner)
-    }
-
-    /// Get current health statistics.
-    ///
-    /// Returns a snapshot of the current health state.
-    /// This method is thread-safe.
-    pub fn get_stats(&self) -> HealthStats {
-        let inner = self.inner.lock();
-        let is_healthy = self.is_healthy_inner(&inner);
-        HealthStats {
-            last_event_time: inner.last_event_time,
-            error_count: inner.error_count,
-            consecutive_failures: inner.consecutive_failures,
-            is_healthy,
-            max_failures: inner.max_failures,
-            timeout: inner.timeout,
-            recovery_attempts: inner.recovery_attempts,
-            successful_recoveries: inner.successful_recoveries,
-        }
     }
 
     /// Internal health check without locking.
@@ -196,10 +152,7 @@ impl BackendHealth {
             inner.consecutive_failures, inner.error_count
         );
 
-        inner.recovery_attempts = inner.recovery_attempts.saturating_add(1);
-
         if recovery_succeeded {
-            inner.successful_recoveries = inner.successful_recoveries.saturating_add(1);
             // Reset failure counters to allow fresh start
             inner.consecutive_failures = 0;
             inner.last_event_time = Some(Instant::now());
@@ -220,30 +173,6 @@ impl BackendHealth {
         let inner = self.inner.lock();
         inner.consecutive_failures >= inner.max_failures
     }
-
-    /// Get the error count.
-    ///
-    /// Returns the total number of errors since creation.
-    pub fn error_count(&self) -> u32 {
-        self.inner.lock().error_count
-    }
-
-    /// Get the consecutive failure count.
-    ///
-    /// Returns the number of consecutive failures without a success.
-    pub fn consecutive_failures(&self) -> u32 {
-        self.inner.lock().consecutive_failures
-    }
-
-    /// Get the total number of recovery attempts recorded.
-    pub fn recovery_attempts(&self) -> u32 {
-        self.inner.lock().recovery_attempts
-    }
-
-    /// Get the number of recovery attempts that reported success.
-    pub fn successful_recoveries(&self) -> u32 {
-        self.inner.lock().successful_recoveries
-    }
 }
 
 impl Default for BackendHealth {
@@ -262,45 +191,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_values() {
+    fn default_health_is_healthy_until_failure_threshold() {
         let health = BackendHealth::default();
-        let stats = health.get_stats();
-        assert_eq!(stats.max_failures, 3);
-        assert_eq!(stats.timeout, Duration::from_millis(1000));
+        assert!(health.is_healthy());
+        assert!(!health.failure_threshold_reached());
+
+        for _ in 0..3 {
+            health.mark_failure();
+        }
+        assert!(health.failure_threshold_reached());
+        assert!(!health.is_healthy());
     }
 
     #[test]
     fn test_initial_state() {
         let health = BackendHealth::new(3, 1000);
         assert!(health.is_healthy());
-        assert_eq!(health.error_count(), 0);
-        assert_eq!(health.consecutive_failures(), 0);
-        assert_eq!(health.recovery_attempts(), 0);
-        assert_eq!(health.successful_recoveries(), 0);
     }
 
     #[test]
-    fn attempt_recovery_records_attempts_and_resets_counters_on_success() {
+    fn attempt_recovery_resets_failure_state_only_on_success() {
         let health = BackendHealth::new(2, 60_000);
         health.mark_failure();
         health.mark_failure();
         assert!(!health.is_healthy());
         assert!(health.failure_threshold_reached());
 
-        // A failed recovery keeps the backend unhealthy and counts the attempt.
+        // A failed recovery keeps the backend unhealthy.
         assert!(health.attempt_recovery(false));
         assert!(!health.is_healthy());
-        assert_eq!(health.recovery_attempts(), 1);
-        assert_eq!(health.successful_recoveries(), 0);
-        assert_eq!(health.consecutive_failures(), 2);
+        assert!(health.failure_threshold_reached());
 
         // A successful recovery clears the failure state.
         assert!(health.attempt_recovery(true));
         assert!(health.is_healthy());
         assert!(!health.failure_threshold_reached());
-        assert_eq!(health.recovery_attempts(), 2);
-        assert_eq!(health.successful_recoveries(), 1);
-        assert_eq!(health.consecutive_failures(), 0);
     }
 
     #[test]
@@ -308,8 +233,7 @@ mod tests {
         let health = BackendHealth::default();
         assert!(!health.attempt_recovery(true));
         assert!(!health.attempt_recovery(false));
-        assert_eq!(health.recovery_attempts(), 0);
-        assert_eq!(health.successful_recoveries(), 0);
+        assert!(health.is_healthy());
     }
 
     #[test]
@@ -318,7 +242,10 @@ mod tests {
         let health = BackendHealth::new(5, 1);
         health.mark_success();
         std::thread::sleep(Duration::from_millis(5));
-        assert!(!health.is_healthy(), "idle backend must be timeout-unhealthy");
+        assert!(
+            !health.is_healthy(),
+            "idle backend must be timeout-unhealthy"
+        );
         // One failure is below the threshold: no device-level recovery is due.
         health.mark_failure();
         assert!(!health.failure_threshold_reached());

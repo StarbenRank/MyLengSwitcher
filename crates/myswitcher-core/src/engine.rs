@@ -29,6 +29,24 @@ pub struct EngineConfig {
     pub pair_dictionary: PairDictionaryConfig,
     /// Regex-гейт шума Caramba (T2.2).
     pub noise_gate: NoiseGateConfig,
+    /// `learning.enabled`: когда `false`, learning-компонента скоринга
+    /// ([`LearningStore::boost_for`]) считается нулём и причина
+    /// `DecisionReason::LearnedPreference` не выставляется. Наблюдение
+    /// (`observe_user_choice`) гейтится демоном по
+    /// `learning.observe_manual_corrections`.
+    pub learning_enabled: bool,
+    /// K14: авто-Replace remap-кандидата требует словарного output. В
+    /// авто-режиме (`manual = false`) финальный Replace кандидата с причиной
+    /// `DecisionReason::LayoutMapped` и без `DecisionReason::PairDictionaryMatch`
+    /// разрешён только если каждый пробельный компонент переложенного
+    /// варианта — цельное слово с весом в словаре целевой раскладки
+    /// ([`lexicon::is_single_word`] + [`lexicon::word_weight`] > 0); иначе —
+    /// Keep/LowConfidence. Гейт закрывает конвертацию неизвестных слов
+    /// вероятностным скорингом («дабл» → «lf,k»: англицизма нет в ru_dict,
+    /// baseline ~0). Нормализационные причины (`CaseFixed`/`Yofied` без
+    /// `LayoutMapped`) и ручной режим не ограничиваются — иначе умерла бы
+    /// ёфикация слов с нулевым весом и DoubleShift-перекладка.
+    pub auto_requires_dict_output: bool,
     pub tiny_nn: TinyModelConfig,
 }
 
@@ -44,6 +62,8 @@ impl Default for EngineConfig {
             allow_manual_in_terminal: true,
             pair_dictionary: PairDictionaryConfig::default(),
             noise_gate: NoiseGateConfig::default(),
+            learning_enabled: true,
+            auto_requires_dict_output: true,
             tiny_nn: TinyModelConfig::default(),
         }
     }
@@ -348,8 +368,12 @@ impl DecisionEngine {
             context.active_layout.clone()
         };
 
-        let baseline =
-            scorer::score_token(&normalized_token, baseline_layout.clone(), &self.learning);
+        let baseline = scorer::score_token(
+            &normalized_token,
+            baseline_layout.clone(),
+            &self.learning,
+            self.config.learning_enabled,
+        );
 
         let mapped_en = keyboard::remap_token(trimmed, Layout::EnUs);
         let mapped_ru = keyboard::remap_token(trimmed, Layout::Ru);
@@ -369,7 +393,7 @@ impl DecisionEngine {
 
         let mut candidates = Vec::new();
         for (seed, layout, mapped) in seeds {
-            let candidate = self.build_candidate(trimmed, &seed, layout, mapped);
+            let candidate = self.build_candidate(trimmed, &seed, layout, mapped, context.manual);
             if candidates.iter().any(|item: &Candidate| {
                 item.output == candidate.output && item.layout == candidate.layout
             }) {
@@ -444,17 +468,35 @@ impl DecisionEngine {
                 .any(|reason| matches!(reason, DecisionReason::CaseFixed | DecisionReason::Yofied));
         let mut explanation = build_explanation(
             trimmed,
-            baseline_layout,
+            // K7: клон — baseline_layout нужен ниже force-ветке
+            // forced_remap_decision.
+            baseline_layout.clone(),
             baseline,
             &candidates,
             improvement,
-            false,
             tiny_model_explanation(&tiny_inference, delta_ru, delta_en, &self.config.tiny_nn),
             vec![format!(
                 "baseline active_layout={}",
                 context.active_layout.clone().as_code()
             )],
         );
+
+        // K7: ручная конвертация последнего слова (DoubleShift-обработчик и
+        // hotkey-путь trigger_last_word_conversion ставят force_relayout):
+        // если лучший кандидат совпадает с оригиналом (валидное слово своей
+        // раскладки — выход AlreadyBestCandidate imminent), запрос
+        // пользователя всё равно перекладывает слово в противоположную от
+        // baseline раскладку — иначе DoubleShift не переводит валидное слово
+        // обратно (оукл → jerk → оукл). Пороги скоринга обходятся; remap
+        // невозможен (символы вне KEYMAP, перекладывать нечего) — Keep как
+        // раньше. ConvertSelection флаг не ставит: его семантика не меняется.
+        if context.manual && context.force_relayout && !replacement_changed {
+            if let Some(decision) =
+                self.forced_remap_decision(trimmed, baseline_layout.clone(), explanation.clone())
+            {
+                return decision;
+            }
+        }
 
         if !replacement_changed {
             let mut decision = Decision::keep(
@@ -514,14 +556,62 @@ impl DecisionEngine {
             return decision;
         }
 
+        // K14: авто-Replace remap-кандидата требует словарного output.
+        // Remap (LayoutMapped) без точной пары (PairDictionaryMatch) в
+        // авто-режиме заменяет токен только если переложенный вариант есть в
+        // словаре целевой раскладки: иначе вероятностный скоринг конвертирует
+        // неизвестные слова («дабл» → «lf,k» — англицизма нет в ru_dict,
+        // baseline ~0, а remap-кандидат проходит пороги). Нормализационные
+        // причины (CaseFixed/Yofied) сюда не доходят: у них нет LayoutMapped,
+        // а их output может законно иметь вес 0 (ёфикация слов вне словаря).
+        // Ручной режим — явный запрос пользователя, не ограничивается.
+        //
+        // Словарность output проверяется по пробельным компонентам: каждый
+        // обязан быть ЦЕЛЬНЫМ словарным словом (is_single_word +
+        // word_weight > 0). Голый word_weight(normalized) осколку «lf,k» дал
+        // бы вес 9.05 — сегменты «lf» и «k» есть в en_dict, а осколок набора
+        // в чужой раскладке (K2/C33: «hello,world» — не цельное слово)
+        // словарным output не является. Многословная фраза «привет мир»
+        // проходит: оба слова цельные и словарные.
+        let dictionary_output = best.normalized.split_whitespace().all(|word| {
+            lexicon::is_single_word(word) && lexicon::word_weight(best.layout.clone(), word) > 0.0
+        });
+        if !context.manual
+            && self.config.auto_requires_dict_output
+            && best
+                .reasons
+                .iter()
+                .any(|reason| matches!(reason, DecisionReason::LayoutMapped))
+            && !best
+                .reasons
+                .iter()
+                .any(|reason| matches!(reason, DecisionReason::PairDictionaryMatch))
+            && !dictionary_output
+        {
+            let mut decision = Decision::keep(
+                DecisionReason::LowConfidence,
+                format!(
+                    "auto replace requires dictionary output: remapped '{}' has no weight in {} \
+                     (baseline={:.2}, best={:.2})",
+                    best.normalized,
+                    best.layout.clone().as_code(),
+                    baseline.total,
+                    best.adjusted_score.total
+                ),
+            );
+            decision.explanation = Some(explanation);
+            return decision;
+        }
+
         let mut reasons = best.reasons.clone();
         if context.manual {
             reasons.insert(0, DecisionReason::ManualRequest);
         }
-        if self
-            .learning
-            .boost_for(&best.normalized, best.layout.clone())
-            > 0.0
+        if self.config.learning_enabled
+            && self
+                .learning
+                .boost_for(&best.normalized, best.layout.clone())
+                > 0.0
         {
             reasons.push(DecisionReason::LearnedPreference);
         }
@@ -549,9 +639,14 @@ impl DecisionEngine {
 
     /// Направленный lookup парного словаря с гейтом по раскладке токена:
     /// латинский токен ищется среди en-полей (замена ru-полем), кириллический
-    /// — среди ru-полей (замена en-полем). Guard: токен, имеющий вес в
-    /// словаре собственной раскладки, парой не заменяется — иначе strict-режим
-    /// ломал бы нормальный набор (hello → руддщ, привет → ghbdtn).
+    /// — среди ru-полей (замена en-полем). Guard: ЦЕЛЬНЫЙ токен (один
+    /// буквенный сегмент), имеющий вес в словаре собственной раскладки, парой
+    /// не заменяется — иначе strict-режим ломал бы нормальный набор
+    /// (hello → руддщ, привет → ghbdtn). Токен, распавшийся на несколько
+    /// сегментов («f,f;eh» = f+f+eh), под гард не попадает: это осколок
+    /// набора в чужой раскладке (K2, аудит C33), а не правильно набранное
+    /// слово — правильно набранный текст с запятой режется границей слова
+    /// до движка и в токен целиком не попадает.
     fn pair_dictionary_hit(&self, trimmed: &str, normalized_token: &str) -> Option<PairHit> {
         let dictionary = pair_dictionary::global()?;
         // Guard от пустого лексикона: при незагруженных внешних словарях
@@ -577,7 +672,9 @@ impl DecisionEngine {
             PairDirection::EnToRu => Layout::EnUs,
             PairDirection::RuToEn => Layout::Ru,
         };
-        if lexicon::word_weight(source_layout, normalized_token) > 0.0 {
+        if lexicon::is_single_word(normalized_token)
+            && lexicon::word_weight(source_layout, normalized_token) > 0.0
+        {
             return None;
         }
 
@@ -631,12 +728,62 @@ impl DecisionEngine {
         )
     }
 
+    /// K7: принудительный remap в противоположную от baseline раскладку для
+    /// ручной конвертации последнего слова (`force_relayout`, K7-ветка в
+    /// [`Self::decide`]). Валидное слово своей раскладки не даёт более
+    /// скорого кандидата (выход AlreadyBestCandidate imminent), но
+    /// DoubleShift обязан переводить и обратно (оукл → jerk → оукл):
+    /// замена — чистое переложение токена (посимвольный remap, как у
+    /// одиночного тапа), AlreadyBestCandidate и пороги скоринга обходятся.
+    /// K12c: регистр исходника переносится на результат
+    /// ([`casing::apply_case_pattern`], как в user_rules и strict-паре):
+    /// «оукл»→«jerk», «Оукл»→«Jerk», «ОУКЛ»→«JERK».
+    /// `None` — remap невозможен (символы вне KEYMAP, перекладывать
+    /// нечего): вызывающий оставляет Keep как раньше.
+    fn forced_remap_decision(
+        &self,
+        trimmed: &str,
+        baseline_layout: Layout,
+        explanation: DecisionExplanation,
+    ) -> Option<Decision> {
+        let target_layout = baseline_layout.opposite();
+        let remapped = keyboard::remap_token(trimmed, target_layout.clone());
+        if remapped == trimmed {
+            return None;
+        }
+        let output = casing::apply_case_pattern(trimmed, &remapped);
+        let confidence = scorer::score_token(
+            &remapped.to_lowercase(),
+            target_layout.clone(),
+            &self.learning,
+            self.config.learning_enabled,
+        )
+        .total;
+        let mut decision = Decision::replace(
+            output.clone(),
+            Some(target_layout.clone()),
+            confidence,
+            vec![DecisionReason::ManualRequest, DecisionReason::LayoutMapped],
+            format!(
+                "forced manual relayout: '{trimmed}' -> '{output}' ({}), \
+                 AlreadyBestCandidate and thresholds bypassed",
+                target_layout.as_code()
+            ),
+        );
+        decision.explanation = Some(explanation);
+        Some(decision)
+    }
+
+    /// `manual` — ручная конвертация по явному запросу пользователя: в
+    /// авто-режиме (`manual = false`) дистанция-1 автокоррект принимается
+    /// только для механических правок (см. [`typo::autocorrect_suggestion`]).
     fn build_candidate(
         &self,
         original_input: &str,
         seed: &str,
         layout: Layout,
         mapped: bool,
+        manual: bool,
     ) -> Candidate {
         let mut normalized = seed.to_lowercase();
         let mut reasons = Vec::new();
@@ -645,28 +792,37 @@ impl DecisionEngine {
             reasons.push(DecisionReason::LayoutMapped);
         }
 
-        if self.config.enable_typo_fix {
-            // T2.5: сначала точная таблица опечаток (перестановки и
-            // частотные ошибки), затем автокоррекция на расстоянии
-            // Левенштейна ≤1 — только для токенов, не найденных ни в одном
-            // словаре (en/ru/pair); у кандидатов словарный вес ≥ 6.0,
-            // приоритет у замен соседних клавиш. Регистр переносится ниже
-            // case_fix'ом.
-            if let Some(fixed) = typo::fix_typo(&normalized, layout.clone()) {
-                normalized = fixed.to_string();
-                reasons.push(DecisionReason::TypoFixed);
-            } else if let Some(suggestion) =
-                typo::autocorrect_suggestion(&normalized, layout.clone())
-            {
-                normalized = suggestion.word;
-                reasons.push(DecisionReason::TypoFixed);
-            }
-        }
-
+        // Аудит K5/C3: ёфикация прогоняется ДО автокоррекции. Если у токена
+        // есть общеизвестный ё-вариант, он и есть правильное слово —
+        // дистанция-1 автокоррект к нему не применяется (иначе «меда»
+        // успевала переписаться в «мера» до ёфикации: у соседних лемм
+        // словарный вес выше, чем у отсутствующих в словаре е-форм).
+        let mut yofied = false;
         if self.config.enable_yofication && layout == Layout::Ru {
             if let Some(fixed) = yo::yoficate(&normalized) {
                 normalized = fixed;
                 reasons.push(DecisionReason::Yofied);
+                yofied = true;
+            }
+        }
+
+        if self.config.enable_typo_fix && !yofied {
+            // T2.5: сначала точная таблица опечаток (перестановки и
+            // частотные ошибки), затем автокоррекция на расстоянии
+            // Левенштейна ≤1 — только для токенов, не найденных ни в одном
+            // словаре (en/ru/pair); у кандидатов словарный вес ≥ 6.0,
+            // приоритет у замен соседних клавиш. В авто-режиме принимаются
+            // только механические правки (qwerty-сосед либо вставка/
+            // удаление буквы рядом с намеченной клавишей, аудит K3/K5),
+            // в ручном — любые. Регистр переносится ниже case_fix'ом.
+            if let Some(fixed) = typo::fix_typo(&normalized, layout.clone()) {
+                normalized = fixed.to_string();
+                reasons.push(DecisionReason::TypoFixed);
+            } else if let Some(suggestion) =
+                typo::autocorrect_suggestion(&normalized, layout.clone(), manual)
+            {
+                normalized = suggestion.word;
+                reasons.push(DecisionReason::TypoFixed);
             }
         }
 
@@ -680,7 +836,12 @@ impl DecisionEngine {
         }
 
         let output_changed = output != original_input;
-        let raw_score = scorer::score_token(&normalized, layout.clone(), &self.learning);
+        let raw_score = scorer::score_token(
+            &normalized,
+            layout.clone(),
+            &self.learning,
+            self.config.learning_enabled,
+        );
 
         Candidate {
             output,
@@ -728,14 +889,12 @@ fn candidate_summary(candidates: &[Candidate], layout: Layout) -> Option<Candida
         })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_explanation(
     token: &str,
     baseline_layout: Layout,
     baseline_score: ScoreBreakdown,
     candidates: &[Candidate],
     improvement: f32,
-    hard_blocked: bool,
     tiny_model: Option<TinyModelExplanation>,
     notes: Vec<String>,
 ) -> DecisionExplanation {
@@ -756,7 +915,9 @@ fn build_explanation(
             })
             .collect(),
         improvement,
-        hard_blocked,
+        // Единственный вызов — обычный путь решения; hard_blocked выставляет
+        // только blocked_decision (свой параметр).
+        hard_blocked: false,
         notes,
         tiny_model,
     }
@@ -918,6 +1079,65 @@ mod tests {
     }
 
     #[test]
+    fn pair_guard_spares_whole_words_but_reaches_multi_segment_shards() {
+        // K2 (аудит C33, гард по цельным словам): «f,f;eh» — «абажур»,
+        // набранное в EN-раскладке (клавиши «б» и «ж» дают ',' и ';'). Токен
+        // распадается на сегменты f+f+eh — все три есть в en_dict, поэтому
+        // word_weight > 0, но это осколок набора в чужой раскладке, а не
+        // валидно набранное слово: гард «не трогай валидное слово» действует
+        // только на цельные слова, и пара из словаря доезжает до замены.
+        let decision = engine().decide("f,f;eh", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("абажур"));
+        assert_eq!(decision.target_layout, Some(Layout::Ru));
+        assert!(has_reason(&decision, DecisionReason::PairDictionaryMatch));
+
+        // Цельные слова своей раскладки под гардом как раньше (см.
+        // strict_mode_guard_keeps_words_of_own_layout): hello и привет —
+        // поля пар, но имеют вес в своей раскладке и не заменяются.
+        assert_eq!(
+            engine().decide("hello", &DecisionContext::default()).action,
+            crate::DecisionAction::Keep
+        );
+        assert_eq!(
+            engine()
+                .decide(
+                    "привет",
+                    &DecisionContext {
+                        active_layout: Layout::Ru,
+                        ..DecisionContext::default()
+                    },
+                )
+                .action,
+            crate::DecisionAction::Keep
+        );
+
+        // Многосегментный осколок без пары в словаре: «h,jctfq.»
+        // (h+j+ctfq) пары не имеет, remap «рбосеайю» — не слово, обычный
+        // скоринг оставляет токен как есть.
+        let decision = engine().decide("h,jctfq.", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert!(!has_reason(&decision, DecisionReason::PairDictionaryMatch));
+    }
+
+    #[test]
+    fn pair_shard_reaches_russian_word_with_trailing_punctuation() {
+        // K2: «нужно», набранное в EN — клавиша «ж» даёт ';' в середине
+        // слова. Осколок «ye;yj» распадается на сегменты ye+yj, «ye» есть
+        // в en_dict (word_weight > 0), но это не валидно набранное слово:
+        // суженный до цельных слов гард пропускает пару, и в обычном, и в
+        // строгом режиме осколок заменяется русским словом.
+        let decision = engine().decide("ye;yj", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("нужно"));
+        assert_eq!(decision.target_layout, Some(Layout::Ru));
+        assert!(has_reason(&decision, DecisionReason::PairDictionaryMatch));
+
+        // Строгий режим: та же пара заменяет без порогов скоринга.
+        let decision = strict_engine().decide("ye;yj", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("нужно"));
+        assert!(has_reason(&decision, DecisionReason::PairDictionaryMatch));
+    }
+
+    #[test]
     fn preserves_case_for_mapped_words() {
         let decision = engine().decide("Ghbdtn", &DecisionContext::default());
         assert_eq!(decision.replacement.as_deref(), Some("Привет"));
@@ -926,7 +1146,7 @@ mod tests {
     #[test]
     fn yofication_applies_before_case_fix() {
         // Е-форма в нижнем регистре: ёфикатор меняет normalized, регистр не трогается.
-        let candidate = engine().build_candidate("еще", "еще", Layout::Ru, false);
+        let candidate = engine().build_candidate("еще", "еще", Layout::Ru, false, false);
         assert_eq!(candidate.normalized, "ещё");
         assert_eq!(candidate.output, "ещё");
         assert!(candidate.reasons.contains(&DecisionReason::Yofied));
@@ -934,15 +1154,17 @@ mod tests {
         // CAPS-исходник: ё-вариант проходит через case-fix и сохраняет
         // верхний регистр — значит, case_fix применяется после ёфикации.
         // (Флага CaseFixed при этом нет: casing::case_changed видит только
-        // чистую смену регистра, а здесь вместе с регистром меняется е→ё.)
-        let candidate = engine().build_candidate("ВСЕ", "все", Layout::Ru, false);
-        assert_eq!(candidate.normalized, "всё");
-        assert_eq!(candidate.output, "ВСЁ");
+        // чистую смену регистра, а здесь вместе с регистром меняется е→ё.
+        // Слово без грамматической омонимии: «все» исключено из словаря
+        // ёфикатора как форма мн. ч. «весь», см. yo::skips_grammatical_homonyms.)
+        let candidate = engine().build_candidate("ПОПЕРЕК", "поперек", Layout::Ru, false, false);
+        assert_eq!(candidate.normalized, "поперёк");
+        assert_eq!(candidate.output, "ПОПЕРЁК");
         assert!(candidate.reasons.contains(&DecisionReason::Yofied));
         assert!(!candidate.reasons.contains(&DecisionReason::CaseFixed));
 
         // Title Case аналогично.
-        let candidate = engine().build_candidate("Еще", "еще", Layout::Ru, false);
+        let candidate = engine().build_candidate("Еще", "еще", Layout::Ru, false, false);
         assert_eq!(candidate.output, "Ещё");
     }
 
@@ -961,7 +1183,7 @@ mod tests {
         };
         let engine = DecisionEngine::new(config, ExceptionSet::default(), LearningStore::default());
 
-        let candidate = engine.build_candidate("еще", "еще", Layout::Ru, false);
+        let candidate = engine.build_candidate("еще", "еще", Layout::Ru, false, false);
         assert_eq!(candidate.normalized, "еще");
         assert!(!candidate.reasons.contains(&DecisionReason::Yofied));
     }
@@ -1059,6 +1281,66 @@ mod tests {
 
         assert!(next.confidence >= decision.confidence);
         assert!(engine.tiny_assistant.trained_samples >= 1);
+    }
+
+    // learning wiring: learning.enabled=false → буст не применяется.
+
+    #[test]
+    fn learning_enabled_true_applies_learned_preference() {
+        // Выученная поправка (learning.json): превет → привет. Кандидат
+        // «привет» получает learning-компоненту скоринга и причину
+        // LearnedPreference.
+        let mut learning = LearningStore::default();
+        learning.observe("превет", "привет", Layout::Ru);
+
+        let engine_on = DecisionEngine::new(
+            EngineConfig::default(),
+            ExceptionSet::default(),
+            learning.clone(),
+        );
+        let decision_on = engine_on.decide("превет", &DecisionContext::default());
+        assert_eq!(decision_on.replacement.as_deref(), Some("привет"));
+        assert!(has_reason(&decision_on, DecisionReason::LearnedPreference));
+
+        let explanation = decision_on.explanation.expect("explanation present");
+        assert!(
+            explanation
+                .candidates
+                .iter()
+                .any(|candidate| candidate.normalized == "привет" && candidate.score.learning > 0.0),
+            "learning boost must reach the candidate score breakdown"
+        );
+    }
+
+    #[test]
+    fn learning_disabled_zeroes_boost_and_learned_preference() {
+        // learning.enabled=false: движок не применяет boost_for — ни
+        // learning-компоненты скоринга (ровно 0 в разборах), ни причины
+        // LearnedPreference.
+        let mut learning = LearningStore::default();
+        learning.observe("превет", "привет", Layout::Ru);
+
+        let config_off = EngineConfig {
+            learning_enabled: false,
+            ..EngineConfig::default()
+        };
+        let engine_off = DecisionEngine::new(config_off, ExceptionSet::default(), learning);
+        let decision_off = engine_off.decide("превет", &DecisionContext::default());
+        assert_eq!(decision_off.replacement.as_deref(), Some("привет"));
+        assert!(!has_reason(
+            &decision_off,
+            DecisionReason::LearnedPreference
+        ));
+
+        let explanation = decision_off.explanation.expect("explanation present");
+        assert_eq!(explanation.baseline_score.learning, 0.0);
+        assert!(
+            explanation
+                .candidates
+                .iter()
+                .all(|candidate| candidate.score.learning == 0.0),
+            "no candidate may carry a learning score with learning disabled"
+        );
     }
 
     #[test]
@@ -1279,8 +1561,105 @@ mod tests {
         let decision = engine().decide("Ждля", &DecisionContext::default());
         assert_eq!(decision.replacement.as_deref(), Some("Для"));
 
-        let decision = engine().decide("Tge", &DecisionContext::default());
-        assert_eq!(decision.replacement.as_deref(), Some("The"));
+        // Минимальная длина автокоррекции теперь 4: не «tge», а 4-символьный
+        // токен с соседней заменой (p→o — qwerty-соседи).
+        let decision = engine().decide("Wprd", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("Word"));
+    }
+
+    // Аудит K3/K5: дистанция-1 автокоррект в auto-режиме — только для
+    // механических правок.
+
+    #[test]
+    fn auto_mode_keeps_valid_word_form_with_non_neighbor_suggestion() {
+        // «слова» — валидная словоформа, отсутствующая в лемматизированном
+        // словаре; сосед на расстоянии 1 «слово» (замена а→о, не qwerty-соседи)
+        // в auto-режиме не принимается.
+        let decision = engine().decide("слова", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert!(!has_reason(&decision, DecisionReason::TypoFixed));
+        assert_eq!(decision.replacement.as_deref(), None);
+    }
+
+    #[test]
+    fn manual_mode_keeps_distance1_corrections_as_before() {
+        // Ручная конвертация — как раньше: любой кандидат на расстоянии 1
+        // принимается (а→о — не соседи, но ручной режим ведёт себя как до
+        // гейта).
+        let decision = engine().decide(
+            "слова",
+            &DecisionContext {
+                manual: true,
+                ..DecisionContext::default()
+            },
+        );
+        assert_eq!(decision.replacement.as_deref(), Some("слово"));
+        assert!(has_reason(&decision, DecisionReason::TypoFixed));
+    }
+
+    #[test]
+    fn auto_mode_keeps_short_token_with_non_neighbor_substitution() {
+        // Аудит K5: «гит» — 3 символа (ниже нового минимума 4), и сосед
+        // «щит» — замена г→щ, а г и щ не qwerty-соседи (колонки 6 и 8).
+        let decision = engine().decide("гит", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert!(!has_reason(&decision, DecisionReason::TypoFixed));
+
+        // Ручной режим тоже не исправляет: токен короче минимума автокорректа.
+        let decision = engine().decide(
+            "гит",
+            &DecisionContext {
+                manual: true,
+                ..DecisionContext::default()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert!(!has_reason(&decision, DecisionReason::TypoFixed));
+    }
+
+    #[test]
+    fn auto_mode_replaces_adjacent_substitution() {
+        // hellp → hello: p→o — qwerty-соседи, механическая правка → Replace.
+        let decision = engine().decide("hellp", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("hello"));
+        assert_eq!(decision.target_layout, Some(Layout::EnUs));
+        assert!(has_reason(&decision, DecisionReason::TypoFixed));
+    }
+
+    #[test]
+    fn yofication_beats_autocorrect_for_yo_words() {
+        // Аудит K5/C3: «меда» — е-форма ё-слова. Ёфикация прогоняется ДО
+        // автокоррекции: даёт «мёда», и дистанция-1 автокоррект не
+        // применяется — до ёфикации автокоррект переписывал «меда» в «мера»
+        // (вес «мера» 8.98, у е-форм «меда»/«мёда» вес 0 в лемматизированном
+        // ru_dict). Ё-приоритет работает в обоих режимах.
+        let candidate = engine().build_candidate("меда", "меда", Layout::Ru, false, false);
+        assert_eq!(candidate.normalized, "мёда");
+        assert!(candidate.reasons.contains(&DecisionReason::Yofied));
+        assert!(!candidate.reasons.contains(&DecisionReason::TypoFixed));
+
+        let candidate = engine().build_candidate("меда", "меда", Layout::Ru, false, true);
+        assert_eq!(candidate.normalized, "мёда");
+        assert!(!candidate.reasons.contains(&DecisionReason::TypoFixed));
+
+        // Полный конвейер: «мера» не появляется ни в каком виде; TypoFixed
+        // нет. Само решение — Keep (LowConfidence: «меда»/«мёда» отсутствуют
+        // в словаре, вес считается по n-граммам; Replace появится после
+        // синхронизации данных ru_dict, аудит C3).
+        let decision = engine().decide("меда", &DecisionContext::default());
+        assert_ne!(decision.replacement.as_deref(), Some("мера"));
+        assert!(!has_reason(&decision, DecisionReason::TypoFixed));
+    }
+
+    #[test]
+    fn yo_homonym_wordform_stays_untouched() {
+        // Аудит C32: «села» — грамматический омоним («она села»), исключён
+        // из словаря ёфикатора: фраза не ёфицируется и не исправляется.
+        let decision = engine().decide("она села", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert_eq!(decision.replacement.as_deref(), None);
+        assert!(!has_reason(&decision, DecisionReason::TypoFixed));
+        assert!(!has_reason(&decision, DecisionReason::Yofied));
     }
 
     #[test]
@@ -1327,5 +1706,242 @@ mod tests {
                 "real word {token} must not be rewritten"
             );
         }
+    }
+
+    // K7: ручная конвертация последнего слова форсирует противоположную
+    // раскладку. force_relayout ставят DoubleShift-обработчик и hotkey-путь
+    // trigger_last_word_conversion; ConvertSelection и авто-режим — нет.
+
+    fn manual_force_context() -> DecisionContext {
+        DecisionContext {
+            manual: true,
+            force_relayout: true,
+            ..DecisionContext::default()
+        }
+    }
+
+    #[test]
+    fn manual_force_relayout_converts_valid_latin_word_to_ru() {
+        // jerk — валидное слово EN: раньше manual давал Keep
+        // (AlreadyBestCandidate — ранний выход best==original срабатывал до
+        // manual-логики). С force_relayout слово перекладывается в RU.
+        let decision = engine().decide("jerk", &manual_force_context());
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("оукл"));
+        assert_eq!(decision.target_layout, Some(Layout::Ru));
+        assert!(has_reason(&decision, DecisionReason::ManualRequest));
+        assert!(has_reason(&decision, DecisionReason::LayoutMapped));
+    }
+
+    #[test]
+    fn manual_force_relayout_converts_valid_cyrillic_word_back_to_en() {
+        // Обратная сторона: DoubleShift возвращает слово в EN (оукл → jerk).
+        let decision = engine().decide(
+            "оукл",
+            &DecisionContext {
+                active_layout: Layout::Ru,
+                ..manual_force_context()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("jerk"));
+        assert_eq!(decision.target_layout, Some(Layout::EnUs));
+        assert!(has_reason(&decision, DecisionReason::ManualRequest));
+        assert!(has_reason(&decision, DecisionReason::LayoutMapped));
+    }
+
+    // K12c: форс-путь переносит регистр исходника на результат
+    // (apply_case_pattern, как в user_rules и strict-паре). Фиксация
+    // фактического поведения apply_case_pattern для стандартных паттернов.
+
+    #[test]
+    fn manual_force_relayout_transfers_lower_case() {
+        // «оукл» (Lower) → «jerk»: нижний регистр сохраняется.
+        let decision = engine().decide(
+            "оукл",
+            &DecisionContext {
+                active_layout: Layout::Ru,
+                ..manual_force_context()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("jerk"));
+    }
+
+    #[test]
+    fn manual_force_relayout_transfers_title_case() {
+        // «Оукл» (Title) → «Jerk»: title-case результата, не «JERK» и не
+        // «jerk».
+        let decision = engine().decide(
+            "Оукл",
+            &DecisionContext {
+                active_layout: Layout::Ru,
+                ..manual_force_context()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("Jerk"));
+        assert_eq!(decision.target_layout, Some(Layout::EnUs));
+    }
+
+    #[test]
+    fn manual_force_relayout_transfers_upper_case() {
+        // «ОУКЛ» (Upper) → «JERK»: верхний регистр сохраняется целиком.
+        let decision = engine().decide(
+            "ОУКЛ",
+            &DecisionContext {
+                active_layout: Layout::Ru,
+                ..manual_force_context()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("JERK"));
+        assert_eq!(decision.target_layout, Some(Layout::EnUs));
+    }
+
+    #[test]
+    fn manual_force_relayout_converts_hello_to_ru() {
+        // hello — поле пары, но гард парного словаря щадит валидное слово
+        // своей раскладки; force_relayout перекладывает принудительно.
+        let decision = engine().decide("hello", &manual_force_context());
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("руддщ"));
+        assert_eq!(decision.target_layout, Some(Layout::Ru));
+        assert!(has_reason(&decision, DecisionReason::ManualRequest));
+        assert!(has_reason(&decision, DecisionReason::LayoutMapped));
+    }
+
+    #[test]
+    fn manual_without_force_keeps_valid_word_hello() {
+        // ConvertSelection-семантика (manual без force_relayout) не
+        // изменилась: валидное слово остаётся как есть — AlreadyBestCandidate.
+        let decision = engine().decide(
+            "hello",
+            &DecisionContext {
+                manual: true,
+                ..DecisionContext::default()
+            },
+        );
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert!(has_reason(&decision, DecisionReason::AlreadyBestCandidate));
+        assert_eq!(decision.replacement.as_deref(), None);
+    }
+
+    #[test]
+    fn auto_mode_without_force_is_unchanged() {
+        // auto-режим (manual=false, force_relayout=false) — прежнее поведение:
+        // валидные слова обеих раскладок не заменяются.
+        assert_eq!(
+            engine().decide("hello", &DecisionContext::default()).action,
+            crate::DecisionAction::Keep
+        );
+        assert_eq!(
+            engine().decide("jerk", &DecisionContext::default()).action,
+            crate::DecisionAction::Keep
+        );
+        // И обратное направление.
+        assert_eq!(
+            engine()
+                .decide(
+                    "привет",
+                    &DecisionContext {
+                        active_layout: Layout::Ru,
+                        ..DecisionContext::default()
+                    },
+                )
+                .action,
+            crate::DecisionAction::Keep
+        );
+    }
+
+    // K14: авто-Replace remap-кандидата требует словарного output.
+
+    #[test]
+    fn auto_remap_without_dictionary_output_is_kept() {
+        // «дабл» отсутствует в ru_dict (словарный вес ~0): remap-кандидат
+        // «lf,k» веса в EN-словаре не имеет — авто-режим больше не
+        // конвертирует неизвестные слова (до K14: Replace «lf,k»,
+        // LayoutMapped).
+        let decision = engine().decide("дабл", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+        assert_eq!(decision.replacement.as_deref(), None);
+        assert!(has_reason(&decision, DecisionReason::LowConfidence));
+    }
+
+    #[test]
+    fn auto_remap_gate_disabled_restores_plain_scoring() {
+        // engine.auto_requires_dict_output=false — прежнее поведение:
+        // remap-кандидат заменяет без словарного веса.
+        let config = EngineConfig {
+            auto_requires_dict_output: false,
+            ..EngineConfig::default()
+        };
+        let engine = DecisionEngine::new(config, ExceptionSet::default(), LearningStore::default());
+        let decision = engine.decide("дабл", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("lf,k"));
+        assert!(has_reason(&decision, DecisionReason::LayoutMapped));
+    }
+
+    #[test]
+    fn auto_remap_requires_dictionary_output() {
+        // Прямая проверка требования: замена разрешена, только когда output —
+        // цельные словарные слова целевой раскладки. «lf,k» — осколок набора
+        // (K2/C33): цельным словом не является, хотя его сегменты «lf»/«k»
+        // есть в en_dict — голый word_weight(normalized) дал бы ему 9.05.
+        let engine = engine();
+        assert!(
+            lexicon::word_weight(Layout::Ru, "дабл") <= 0.0,
+            "precondition: «дабл» has no weight in ru_dict"
+        );
+        assert!(
+            lexicon::word_weight(Layout::EnUs, "lf,k") > 0.0,
+            "precondition: segment fallback gives «lf,k» a weight — the gate \
+             must require whole words (lexicon::is_single_word), not the raw sum"
+        );
+        assert!(!lexicon::is_single_word("lf,k"));
+        assert!(lexicon::is_single_word("hello"));
+        assert!(lexicon::word_weight(Layout::Ru, "привет") > 0.0);
+
+        let decision = engine.decide("дабл", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+    }
+
+    #[test]
+    fn pair_dictionary_matches_pass_the_dictionary_gate() {
+        // Точная пара проходит: у кандидата есть PairDictionaryMatch, гейт
+        // требует словарный output только у remap-кандидатов без пары.
+        let decision = engine().decide("ghbdtn", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("привет"));
+        assert!(has_reason(&decision, DecisionReason::PairDictionaryMatch));
+
+        let decision = engine().decide("nt,z", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("тебя"));
+        assert!(has_reason(&decision, DecisionReason::PairDictionaryMatch));
+    }
+
+    #[test]
+    fn typo_and_normalization_replacements_pass_the_dictionary_gate() {
+        // typo-замена: кандидат не remap (родная раскладка), output «hello»
+        // словарный — Replace как раньше.
+        let decision = engine().decide("hellp", &DecisionContext::default());
+        assert_eq!(decision.replacement.as_deref(), Some("hello"));
+        assert!(has_reason(&decision, DecisionReason::TypoFixed));
+
+        // Валидное слово своей раскладки — Keep как раньше.
+        let decision = engine().decide("привет", &DecisionContext::default());
+        assert_eq!(decision.action, crate::DecisionAction::Keep);
+    }
+
+    #[test]
+    fn manual_mode_is_not_restricted_by_dictionary_gate() {
+        // Ручная конвертация — явный запрос пользователя: remap без
+        // словарного веса заменяет (force_relayout: jerk → «оукл», «оукл»
+        // в ru_dict веса не имеет), пороги и гейт обходятся.
+        assert!(lexicon::word_weight(Layout::Ru, "оукл") <= 0.0);
+        let decision = engine().decide("jerk", &manual_force_context());
+        assert_eq!(decision.action, crate::DecisionAction::Replace);
+        assert_eq!(decision.replacement.as_deref(), Some("оукл"));
+        assert!(has_reason(&decision, DecisionReason::LayoutMapped));
+        assert!(has_reason(&decision, DecisionReason::ManualRequest));
     }
 }

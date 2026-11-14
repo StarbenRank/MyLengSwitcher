@@ -31,7 +31,6 @@
 //!   "timestamp": "2024-01-15T10:30:00Z",
 //!   "active_layout": "en_us",
 //!   "auto_switch_enabled": true,
-//!   "current_token": "",
 //!   "backend_name": "evdev",
 //!   "stats": {
 //!     "total_corrections": 100,
@@ -73,9 +72,6 @@ pub struct CrashState {
     pub active_layout: Layout,
     /// Whether automatic switching was enabled.
     pub auto_switch_enabled: bool,
-    /// Token currently being assembled when the snapshot was taken.
-    #[serde(default)]
-    pub current_token: String,
     /// The name of the active backend.
     pub backend_name: String,
     /// Statistics snapshot.
@@ -88,7 +84,6 @@ impl Default for CrashState {
             timestamp: Utc::now(),
             active_layout: Layout::EnUs,
             auto_switch_enabled: false,
-            current_token: String::new(),
             backend_name: String::new(),
             stats: CrashStats::default(),
         }
@@ -288,13 +283,11 @@ mod tests {
             timestamp: Utc::now(),
             active_layout: Layout::Ru,
             auto_switch_enabled: true,
-            current_token: String::from("test"),
             backend_name: String::from("evdev"),
             stats,
         };
         assert_eq!(state.active_layout, Layout::Ru);
         assert!(state.auto_switch_enabled);
-        assert_eq!(state.current_token, "test");
         assert_eq!(state.backend_name, "evdev");
     }
 
@@ -303,7 +296,6 @@ mod tests {
         let state = CrashState::default();
         assert_eq!(state.active_layout, Layout::EnUs);
         assert!(!state.auto_switch_enabled);
-        assert!(state.current_token.is_empty());
         assert!(state.backend_name.is_empty());
         assert_eq!(state.stats.total_corrections, 0);
     }
@@ -336,7 +328,6 @@ mod tests {
             timestamp: Utc::now(),
             active_layout: Layout::Ru,
             auto_switch_enabled: false,
-            current_token: String::from("привет"),
             backend_name: String::from("evdev"),
             stats: CrashStats {
                 total_corrections: 25,
@@ -355,7 +346,6 @@ mod tests {
 
         assert_eq!(loaded.active_layout, original.active_layout);
         assert_eq!(loaded.auto_switch_enabled, original.auto_switch_enabled);
-        assert_eq!(loaded.current_token, original.current_token);
         assert_eq!(loaded.backend_name, original.backend_name);
     }
 
@@ -404,7 +394,6 @@ mod tests {
             timestamp: Utc::now(),
             active_layout: Layout::EnUs,
             auto_switch_enabled: true,
-            current_token: String::from("hello"),
             backend_name: String::from("stdin-demo"),
             stats: CrashStats {
                 total_corrections: 42,
@@ -422,7 +411,6 @@ mod tests {
 
         assert_eq!(loaded.active_layout, original.active_layout);
         assert_eq!(loaded.auto_switch_enabled, original.auto_switch_enabled);
-        assert_eq!(loaded.current_token, original.current_token);
         assert_eq!(loaded.backend_name, original.backend_name);
         assert_eq!(
             loaded.stats.total_corrections,

@@ -315,6 +315,10 @@ fn convert_local(
             active_layout,
             field_kind: field.into(),
             manual,
+            // K7: --manual — тот же запрос ручной конвертации, что
+            // DoubleShift у демона: форсирует переложение в противоположную
+            // раскладку, даже если слово валидно в текущей.
+            force_relayout: manual,
             ..DecisionContext::default()
         },
     ))

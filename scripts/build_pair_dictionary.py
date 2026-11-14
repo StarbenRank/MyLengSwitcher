@@ -13,10 +13,31 @@
   (B) для каждого en-слова длиной >= min_len строится кириллическое
       переложение: пара {ru: руддщ, en: hello}.
 
+Гигиена алфавита (C31 из docs/audit-2026-11-13.md): слова-источники обязаны
+целиком состоять из символов СВОЕЙ стороны таблицы йцукен (ru -- [а-яё],
+en -- 33 символа клавиатурного ряда). render() неизвестные символы оставляет
+как есть, поэтому ключ с латиницей/гомоглифами («тесc», «pаз») или en-слово
+с диакритикой/моджибейком («ángel», «yöu», «öèëid») давали пары со
+смешанным скриптом (ntcc->«тесc», áтпуд<->ángel) -- такие ключи и пары
+отбрасываются до переложения, плюс чистота render проверяется отдельно как
+страховка.
+
 Порог веса применяется к весу слова-источника (для пересекающихся пар из
 обоих направлений берётся максимальный вес). Порог 4.0 (ориентир исходного
 плана) сегодня не отфильтровывает ничего (min веса ru=4.28, en=4.0), поэтому
 по умолчанию поднят до 6.0 -- отсекает нижний квартиль мусорных слов.
+
+Про en-guard: у пар направления (A) en-ключ -- намеренно НЕ словарное
+английское слово (qwerty-мусор «ghbdtn»), у направления (B) ru-ключ --
+намеренно не словарное русское. Движок (engine.rs::pair_dictionary_hit)
+пропускает замену только для токенов, у которых НЕТ веса в словаре
+собственной раскладки; реальное английское слово в en-поле пары замены не
+получает. Поэтому требование «en-ключ обязан быть в en_dict» для направления
+(A) невыполнимо по построению (оно отключило бы половину паритета:
+ghbdtn->привет и т.д.). Опасные пары -- те, у которых МУСОРНЫЙ
+слово-источник (латиница/гомоглифы/моджибейк) -- отсекаются фильтрами
+алфавита выше; у выживших пар слово-источник всегда подтверждён корпусом
+(ru-ключ из ru_dict для (A), en-ключ из en_dict для (B)).
 
 Выход: компактный бинарник
     u32 LE count,
@@ -69,6 +90,12 @@ EN_TO_RU = [
 RU_TO_EN = {ru: en for en, ru in EN_TO_RU}
 EN_TO_RU_MAP = {en: ru for en, ru in EN_TO_RU}
 
+# Алфавиты сторон таблицы йцукен. Слово-источник обязано целиком состоять из
+# символов своей стороны: только тогда переложение целиком попадает в
+# алфавит противоположной стороны и пара не содержит смешанного скрипта.
+RU_ALPHABET = frozenset(RU_TO_EN)  # 33 строчные буквы [а-яё]
+EN_ALPHABET = frozenset(EN_TO_RU_MAP)  # ` qwertyuiop[]asdfghjkl;'zxcvbnm,.
+
 WEIGHT_SCALE = 100  # u16-вес = round(weight * 100)
 MAX_RECORD_BYTES = 255  # длины полей u8
 
@@ -102,6 +129,10 @@ def build_pairs(ru_words: dict, en_words: dict, min_len: int, min_weight: float)
         "en_below_min_len": 0,
         "ru_below_weight": 0,
         "en_below_weight": 0,
+        "ru_not_in_table": 0,
+        "en_not_in_table": 0,
+        "render_mixed_a": 0,
+        "render_mixed_b": 0,
         "direction_a": 0,
         "direction_b": 0,
         "merged": 0,
@@ -124,7 +155,14 @@ def build_pairs(ru_words: dict, en_words: dict, min_len: int, min_weight: float)
         if weight < min_weight:
             stats["ru_below_weight"] += 1
             continue
-        put(word, render(word, RU_TO_EN), weight)
+        if not all(ch in RU_ALPHABET for ch in word):
+            stats["ru_not_in_table"] += 1
+            continue
+        rendered = render(word, RU_TO_EN)
+        if not all(ch in EN_ALPHABET for ch in rendered):
+            stats["render_mixed_a"] += 1
+            continue
+        put(word, rendered, weight)
         stats["direction_a"] += 1
 
     for word, weight in en_words.items():
@@ -134,7 +172,14 @@ def build_pairs(ru_words: dict, en_words: dict, min_len: int, min_weight: float)
         if weight < min_weight:
             stats["en_below_weight"] += 1
             continue
-        put(render(word, EN_TO_RU_MAP), word, weight)
+        if not all(ch in EN_ALPHABET for ch in word):
+            stats["en_not_in_table"] += 1
+            continue
+        rendered = render(word, EN_TO_RU_MAP)
+        if not all(ch in RU_ALPHABET for ch in rendered):
+            stats["render_mixed_b"] += 1
+            continue
+        put(rendered, word, weight)
         stats["direction_b"] += 1
 
     stats["merged"] = len(candidates)
@@ -192,10 +237,14 @@ def main() -> int:
     print(f"порог веса источника: {args.min_weight}, минимальная длина: {args.min_len}")
     print(f"направление A (ru->latin): {stats['direction_a']} пар "
           f"(пропущено: длина<{args.min_len} -- {stats['ru_below_min_len']}, "
-          f"вес<{args.min_weight} -- {stats['ru_below_weight']})")
+          f"вес<{args.min_weight} -- {stats['ru_below_weight']}, "
+          f"ключ вне [а-яё] -- {stats['ru_not_in_table']}, "
+          f"смешанный render -- {stats['render_mixed_a']})")
     print(f"направление B (en->кириллица): {stats['direction_b']} пар "
           f"(пропущено: длина<{args.min_len} -- {stats['en_below_min_len']}, "
-          f"вес<{args.min_weight} -- {stats['en_below_weight']})")
+          f"вес<{args.min_weight} -- {stats['en_below_weight']}, "
+          f"ключ вне алфавита таблицы -- {stats['en_not_in_table']}, "
+          f"смешанный render -- {stats['render_mixed_b']})")
     print(f"после дедупликации по нормализованным ключам: {stats['merged']} "
           f"(тождественных пар отброшено: {stats['identity_dropped']})")
     print(f"итого пар: {len(pairs)}; вес: min={min(weights):.2f}, max={max(weights):.2f}")

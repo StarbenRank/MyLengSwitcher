@@ -19,13 +19,6 @@ x11rb = { version = "0.13", features = ["record", "xkb", "xtest"] }
 
 # Wayland support
 zbus = { version = "4.0" }
-swayipc = { version = "2.0", optional = true }
 
 # Native clipboard
 arboard = { version = "3.6", default-features = false }
-
-[features]
-default = []
-wayland-kde = []
-wayland-sway = ["swayipc"]
-wayland-full = ["wayland-kde", "wayland-sway"]

@@ -441,7 +441,14 @@ impl LexiconStore {
 
         let words = normalized_words(token);
         if words.len() <= 1 {
-            return 0.0;
+            // Токен с небуквенными символами («слово,», «(слово)») распадается
+            // на один сегмент: вес берём по сегменту, как делает мульти-словный
+            // путь ниже. Безусловный 0.0 «исправлял» словарное слово вместе
+            // с удалением запятой.
+            return words
+                .first()
+                .and_then(|word| lookup_word_weight(map, word))
+                .unwrap_or(0.0);
         }
 
         let mut total = 0.0;
@@ -524,16 +531,24 @@ fn normalized_words(token: &str) -> Vec<String> {
         .collect()
 }
 
+/// Один ли буквенный сегмент у токена по той же логике разбора, что в
+/// [`LexiconStore::word_weight`] (см. [`normalized_words`]): «hello» и
+/// «привет» — цельные слова, «f,f;eh» (f+f+eh) или «hello,world» — нет.
+///
+/// Используется гардом парного словаря (K2, C33): токен с интерпунктуацией
+/// б/ю/ж-клавиш, набранный в чужой раскладке, распадается на несколько
+/// сегментов, каждый из которых может оказаться словарным словом («f»,
+/// «eh») — такой осколок валидным словом не является и гардом
+/// «не трогай валидное слово» не защищается.
+pub(crate) fn is_single_word(token: &str) -> bool {
+    normalized_words(token).len() == 1
+}
+
+/// Вход всегда проходит `normalize_token` (ё→е) до вызова, поэтому вариант
+/// ё→е здесь недостижим; остаётся е→ё для ключей словаря, хранящихся с «ё».
 fn lookup_word_weight(map: &HashMap<String, f32>, normalized: &str) -> Option<f32> {
     if let Some(&weight) = map.get(normalized) {
         return Some(weight);
-    }
-
-    let yo_replaced = normalized.replace('ё', "е");
-    if yo_replaced != normalized {
-        if let Some(&weight) = map.get(&yo_replaced) {
-            return Some(weight);
-        }
     }
 
     let ye_replaced = normalized.replace('е', "ё");
@@ -1029,18 +1044,23 @@ pub(crate) fn dictionary_candidate_paths(settings: &LexiconSettings) -> Vec<Path
         }
     }
 
-    let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    push_candidate(
-        &mut candidates,
-        &mut seen,
-        manifest_root.join("../../dictionaries"),
-    );
-    collect_ancestor_candidates(
-        &mut candidates,
-        &mut seen,
-        &manifest_root,
-        Path::new("dictionaries"),
-    );
+    // Dev-only: в release-сборку CARGO_MANIFEST_DIR компилирует абсолютный
+    // путь машины сборки — не ищем по нему, остаются exe-dir и системные пути.
+    #[cfg(debug_assertions)]
+    {
+        let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        push_candidate(
+            &mut candidates,
+            &mut seen,
+            manifest_root.join("../../dictionaries"),
+        );
+        collect_ancestor_candidates(
+            &mut candidates,
+            &mut seen,
+            &manifest_root,
+            Path::new("dictionaries"),
+        );
+    }
 
     push_candidate(
         &mut candidates,
@@ -1091,9 +1111,20 @@ pub fn are_dictionaries_loaded() -> bool {
     LEXICON.is_loaded()
 }
 
-/// Get dictionary statistics
-pub fn get_dictionary_stats() -> (usize, usize) {
-    LEXICON.word_count()
+/// T3 (e): прогрев словарей на старте демона (аудит C18). Инициализирует
+/// глобальное хранилище — загрузку en/ru_dict.json из цепочки кандидатов и
+/// preload парного словаря — и строит индекс автокоррекции одним
+/// levenshtein-поиском (единый get_or_init строит оба индекса: en и ru).
+/// Первое нажатие после старта не платит ни холодную загрузку словарей
+/// (~90 мс на этой машине), ни построение индекса. Идемпотентно: Lazy и
+/// OnceCell выполняют работу один раз.
+pub fn warmup() {
+    // Касание LEXICON запускает ленивую инициализацию хранилища; диагностика
+    // («внешние словари не найдены») — на вызывающей стороне через
+    // are_dictionaries_loaded().
+    let _ = are_dictionaries_loaded();
+    // Один levenshtein-поиск по допустимой длине токена строит оба индекса.
+    levenshtein1_neighbors(Layout::EnUs, "warmup");
 }
 
 #[cfg(test)]
@@ -1136,6 +1167,24 @@ mod tests {
         );
         // The built-in chain stays in place as a fallback.
         assert!(candidates.len() > 1);
+    }
+
+    #[test]
+    fn manifest_dir_candidates_present_only_in_debug_builds() {
+        let candidates = dictionary_candidate_paths(&LexiconSettings::default());
+        let manifest_candidate =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dictionaries");
+        if cfg!(debug_assertions) {
+            assert!(
+                candidates.contains(&manifest_candidate),
+                "debug build must search the workspace dictionaries: {candidates:?}"
+            );
+        } else {
+            assert!(
+                !candidates.contains(&manifest_candidate),
+                "release build must not embed the build-machine path: {candidates:?}"
+            );
+        }
     }
 
     #[test]
@@ -1257,6 +1306,38 @@ mod tests {
         store.ru_words.insert("мир".to_string(), 2.4);
 
         assert!(store.word_weight(Layout::Ru, "привет мир") > 0.0);
+    }
+
+    // Пунктуация не ломает слова: одиночный сегмент проверяется по словарю.
+
+    #[test]
+    fn word_weight_scores_punctuated_single_word_by_segment() {
+        let store = LexiconStore::new();
+        let bare = store.word_weight(Layout::Ru, "слово");
+        assert!(bare > 0.0);
+        // «слово,» весит как «слово»: запятая не обнуляет вес и не
+        // «исправляется» вместе со словом.
+        assert_eq!(store.word_weight(Layout::Ru, "слово,"), bare);
+        assert_eq!(store.word_weight(Layout::Ru, "(слово)"), bare);
+        // Несловарный сегмент по-прежнему 0.0.
+        assert_eq!(store.word_weight(Layout::Ru, "хххххххх,"), 0.0);
+        // Токен без буквенных сегментов — 0.0.
+        assert_eq!(store.word_weight(Layout::Ru, "123"), 0.0);
+    }
+
+    #[test]
+    fn lookup_word_weight_resolves_yo_dictionary_keys_from_normalized_input() {
+        // Вход lookup_word_weight всегда после normalize_token (ё→е), поэтому
+        // ключи словаря с «ё» находятся веткой е→ё; вариант ё→е на входе
+        // удалён как недостижимый.
+        let mut store = LexiconStore::new();
+        store.ru_words.insert("ёлка".to_string(), 7.0);
+        assert_eq!(store.word_weight(Layout::Ru, "елка"), 7.0);
+        assert_eq!(store.word_weight(Layout::Ru, "ёлка"), 7.0);
+
+        let mut plain = LexiconStore::new();
+        plain.ru_words.insert("елка".to_string(), 6.5);
+        assert_eq!(plain.word_weight(Layout::Ru, "ёлка"), 6.5);
     }
 
     // T2.5: поиск кандидатов на расстоянии Левенштейна ≤1.

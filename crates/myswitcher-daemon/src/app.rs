@@ -49,6 +49,9 @@ pub struct DaemonApp {
     pub auto_switch: bool,
     pub active_layout: Layout,
     pub backend_name: String,
+    /// Активный режим бэкенда — устанавливается вместе с `backend_name`
+    /// (T4 (c)); раньше он вычислялся обратным парсингом имени.
+    pub backend_mode: BackendMode,
     pub last_error: Option<String>,
     /// Успешных spawn'ов плеера звука автозамены (T2.6) — для тестов
     /// интеграции и диагностики.
@@ -62,11 +65,6 @@ pub struct DaemonApp {
 }
 
 impl DaemonApp {
-    pub fn load(config_path: PathBuf, paths: AppPaths, stats: DaemonStats) -> Result<Self> {
-        let config = AppConfig::load_or_default(&config_path)?;
-        Self::from_config(config, config_path, paths, stats)
-    }
-
     /// Build the app from an already-loaded config. `main` uses this to reuse
     /// the startup snapshot for logging and dictionary settings instead of
     /// reading the file twice.
@@ -97,15 +95,18 @@ impl DaemonApp {
         );
         engine.user_rules = user_rules;
 
-        // T3.1: notifier запускается только при включённых уведомлениях —
-        // поток-notifier не нужен, когда флаг выключен.
-        let notifications = config
-            .notifications
-            .enabled
-            .then(crate::notifications::SwitchNotifier::spawn);
+        // T3.1/K4: notifier запускается только при включённых уведомлениях —
+        // поток-notifier не нужен, когда флаг выключен (дефолт — выключены).
+        // Сбой запуска потока — тихий отказ (None + warn), не паника.
+        let notifications = if config.notifications.enabled {
+            crate::notifications::SwitchNotifier::spawn()
+        } else {
+            None
+        };
 
         Ok(Self {
             auto_switch: config.general.auto_switch,
+            backend_mode: config.backend.mode,
             config,
             config_path,
             paths,
@@ -124,7 +125,6 @@ impl DaemonApp {
     }
 
     pub fn status(&self, mode: &str) -> DaemonStatus {
-        let effective_mode = self.effective_backend_mode();
         DaemonStatus {
             mode: mode.to_string(),
             auto_switch: self.auto_switch,
@@ -132,12 +132,15 @@ impl DaemonApp {
             backend_name: self.backend_name.clone(),
             last_error: self.last_error.clone(),
             portable_mode: self.paths.portable_mode,
-            platform: probe_platform(effective_mode, Some(&self.config.backend)),
+            platform: probe_platform(self.backend_mode, Some(&self.config.backend)),
         }
     }
 
-    pub fn set_backend_name(&mut self, name: impl Into<String>) {
+    /// Записывает имя и режим активного бэкенда. Режим хранится явным
+    /// полем (T4 (c)) и всегда идёт в паре с именем.
+    pub fn set_backend(&mut self, name: impl Into<String>, mode: BackendMode) {
         self.backend_name = name.into();
+        self.backend_mode = mode;
     }
 
     /// Звук автозамены (T2.6): spawn внешнего плеера без ожидания. Ошибки
@@ -155,9 +158,11 @@ impl DaemonApp {
         }
     }
 
-    /// Popup-уведомление об автозамене (T3.1): тело вида «ghbdtn → привет
+    /// Popup-уведомление о конвертации (T3.1/K4): тело вида «ghbdtn → привет
     /// (EN→RU)» формируется здесь, отправка асинхронная (канал потока-notifier)
-    /// и не блокирует цикл ввода; ошибки DBus пропускаются тихо в notifier-потоке.
+    /// и не блокирует цикл ввода; ошибки DBus пропускаются тихо в
+    /// notifier-потоке. Вызывается ТОЛЬКО для ручных конвертаций
+    /// (DecisionReason::ManualRequest) — авто-замены проходят без попапов.
     pub fn notify_switch(&mut self, original: &str, replacement: &str, from: &Layout, to: &Layout) {
         let Some(notifier) = self.notifications.as_ref() else {
             return;
@@ -165,25 +170,6 @@ impl DaemonApp {
         let body = crate::notifications::format_switch_body(original, replacement, from, to);
         let timeout_ms = self.config.notifications.timeout_ms;
         notifier.notify(body, timeout_ms);
-    }
-
-    fn effective_backend_mode(&self) -> BackendMode {
-        let name = self.backend_name.to_ascii_lowercase();
-        if name.starts_with("evdev") {
-            BackendMode::Evdev
-        } else if name.starts_with("x11") {
-            BackendMode::X11
-        } else if name.starts_with("kde")
-            || name.starts_with("wayland")
-            || name.starts_with("sway")
-            || name.starts_with("hyprland")
-        {
-            BackendMode::Wayland
-        } else if name.starts_with("stdin-demo") {
-            BackendMode::StdinDemo
-        } else {
-            self.config.backend.mode
-        }
     }
 
     pub fn process_token(&mut self, token: &str, context: DecisionContext) -> Decision {
@@ -223,8 +209,13 @@ impl DaemonApp {
         output
     }
 
-    pub fn handle_request(&mut self, request: ClientRequest, mode: &str) -> DaemonResponse {
-        match request {
+    /// Обработка IPC-запроса. Возвращает ответ и dirty-флаг: T3 (c) —
+    /// `flush_dirty` (5 синхронных JSON-записей, дисковый I/O) вызывающий
+    /// выполняет ПОСЛЕ освобождения мьютекса (`drop(guard)`), как предписывает
+    /// комментарий `handle_convert_last_word` выше («persist() after releasing
+    /// any locks»). Под мьютексом остаются только быстрые шаги запроса.
+    pub fn handle_request(&mut self, request: ClientRequest, mode: &str) -> (DaemonResponse, bool) {
+        let response = match request {
             ClientRequest::Ping => DaemonResponse::Pong,
             ClientRequest::Status => DaemonResponse::Status(self.status(mode)),
             ClientRequest::Stats => DaemonResponse::Stats(self.stats.snapshot()),
@@ -233,9 +224,6 @@ impl DaemonApp {
                 self.config.general.auto_switch = enabled;
                 self.config_dirty = true;
                 self.runtime_dirty = true;
-                if let Err(error) = self.flush_dirty() {
-                    self.last_error = Some(error.to_string());
-                }
                 DaemonResponse::Ack {
                     message: format!("auto_switch={enabled}"),
                 }
@@ -260,6 +248,18 @@ impl DaemonApp {
             ClientRequest::ConvertToken { token, context } => {
                 let manual = context.manual;
                 let context_layout = context.active_layout.clone();
+                // K7: force_relayout — внутренний флаг, по IPC не передаётся
+                // (serde skip). Ручной запрос конвертации токена (CLI
+                // convert-token --manual) — тот же смысл, что DoubleShift:
+                // демон форсирует переложение в противоположную раскладку.
+                let context = if manual {
+                    DecisionContext {
+                        force_relayout: true,
+                        ..context
+                    }
+                } else {
+                    context
+                };
                 let decision = self.process_token(&token, context);
                 if manual {
                     if let Some(replacement) = decision.replacement.as_deref() {
@@ -269,18 +269,10 @@ impl DaemonApp {
                         }
                     }
                 }
-                if let Err(error) = self.flush_dirty() {
-                    self.last_error = Some(error.to_string());
-                }
                 DaemonResponse::Decision(decision)
             }
             ClientRequest::ConvertSelection => match convert_selected_text_auto(self) {
-                Ok(text) => {
-                    if let Err(error) = self.flush_dirty() {
-                        self.last_error = Some(error.to_string());
-                    }
-                    DaemonResponse::SelectedTextConversion { text }
-                }
+                Ok(text) => DaemonResponse::SelectedTextConversion { text },
                 Err(e) => {
                     self.last_error = Some(format!("clipboard error: {}", e));
                     DaemonResponse::Error {
@@ -317,7 +309,11 @@ impl DaemonApp {
             ClientRequest::UserRuleList => {
                 DaemonResponse::UserRules(self.engine.user_rules.rules().to_vec())
             }
-        }
+        };
+
+        // T3 (c): dirty-флаг — вызывающему; сохранение после drop(guard).
+        let dirty = self.config_dirty || self.runtime_dirty;
+        (response, dirty)
     }
 
     /// Сохраняет словарь пользователя (T2.3); ошибка пишется в `last_error`,
@@ -328,13 +324,6 @@ impl DaemonApp {
         {
             self.last_error = Some(format!("{error:#}"));
         }
-    }
-
-    /// Handle selected text conversion directly (not via IPC).
-    ///
-    /// This is a convenience method for keyboard hotkey handlers.
-    pub fn handle_convert_selection(&mut self) -> Result<String, String> {
-        convert_selected_text_auto(self).map_err(|e| e.to_string())
     }
 
     /// Handle last word conversion from the current token buffer.
@@ -481,15 +470,14 @@ impl DaemonApp {
             .enforce_limit(self.config.learning.max_entries);
         self.hotkeys = HotkeyBindings::from_config(&self.config.hotkeys)
             .context("failed to parse configured hotkeys")?;
-        // T3.1: тумблер notifications.enabled подхватывается по ReloadConfig —
-        // нотификатор заводится/останавливается вместе с флагом.
+        // T3.1/K4: тумблер notifications.enabled подхватывается по
+        // ReloadConfig — нотификатор заводится/останавливается вместе с
+        // флагом; сбой запуска потока — тихий None + warn.
         match (
             self.config.notifications.enabled,
             self.notifications.is_some(),
         ) {
-            (true, false) => {
-                self.notifications = Some(crate::notifications::SwitchNotifier::spawn())
-            }
+            (true, false) => self.notifications = crate::notifications::SwitchNotifier::spawn(),
             (false, true) => self.notifications = None,
             _ => {}
         }
@@ -532,7 +520,6 @@ impl DaemonApp {
             timestamp: chrono::Utc::now(),
             active_layout: self.active_layout.clone(),
             auto_switch_enabled: self.auto_switch,
-            current_token: String::new(),
             backend_name: self.backend_name.clone(),
             stats: CrashStats {
                 total_corrections: self.stats.snapshot().total_corrections,
@@ -615,7 +602,7 @@ mod tests {
         let rules_path = temp.path().join("data/user_rules.json");
 
         // 1. add: правило сохраняется и сразу попадает в файл.
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::UserRuleAdd {
                 word: "vbh".to_string(),
                 target: UserRuleTarget::Ru,
@@ -632,7 +619,7 @@ mod tests {
         assert!(rules_path.exists(), "user_rules.json must be persisted");
 
         // 2. decide: замена форсируется без порогов.
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::ConvertToken {
                 token: "vbh".to_string(),
                 context: myswitcher_core::DecisionContext::default(),
@@ -652,7 +639,7 @@ mod tests {
         }
 
         // Регистр исходника переносится: Vbh → Мир.
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::ConvertToken {
                 token: "Vbh".to_string(),
                 context: myswitcher_core::DecisionContext::default(),
@@ -677,7 +664,7 @@ mod tests {
         assert_eq!(reloaded.engine.user_rules.len(), 1);
 
         // 3. remove: правило удаляется (без учёта регистра).
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::UserRuleRemove {
                 word: "VBH".to_string(),
             },
@@ -692,7 +679,7 @@ mod tests {
         }
 
         // 4. обычный путь: причины UserRule больше нет.
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::ConvertToken {
                 token: "vbh".to_string(),
                 context: myswitcher_core::DecisionContext::default(),
@@ -710,7 +697,7 @@ mod tests {
         }
 
         // 5. list: пусто после удаления.
-        let response = app.handle_request(ClientRequest::UserRuleList, "idle");
+        let (response, _dirty) = app.handle_request(ClientRequest::UserRuleList, "idle");
         match response {
             DaemonResponse::UserRules(rules) => assert!(rules.is_empty()),
             other => panic!("expected UserRules, got {other:?}"),
@@ -726,7 +713,7 @@ mod tests {
         let temp = TempDir::new().expect("failed to create temp dir");
         let mut app = test_app(&temp);
 
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::UserRuleAdd {
                 word: "   ".to_string(),
                 target: UserRuleTarget::Ru,
@@ -737,12 +724,61 @@ mod tests {
         assert!(app.engine.user_rules.is_empty());
     }
 
+    /// K7: ручной IPC-запрос конвертации токена (CLI convert-token
+    /// --manual) форсирует переложение в противоположную раскладку:
+    /// валидное слово EN «jerk» заменяется на «оукл» — раньше ранний выход
+    /// AlreadyBestCandidate (best==original) давал Keep. Авто-запрос
+    /// (manual=false) валидное слово не трогает.
+    #[test]
+    fn convert_token_ipc_manual_forces_opposite_layout() {
+        let temp = TempDir::new().expect("failed to create temp dir");
+        let mut app = test_app(&temp);
+
+        let (response, _dirty) = app.handle_request(
+            ClientRequest::ConvertToken {
+                token: "jerk".to_string(),
+                context: myswitcher_core::DecisionContext {
+                    manual: true,
+                    ..myswitcher_core::DecisionContext::default()
+                },
+            },
+            "idle",
+        );
+        match response {
+            DaemonResponse::Decision(decision) => {
+                assert_eq!(decision.action, DecisionAction::Replace);
+                assert_eq!(decision.replacement.as_deref(), Some("оукл"));
+                assert_eq!(decision.target_layout, Some(myswitcher_core::Layout::Ru));
+                assert!(decision
+                    .reasons
+                    .iter()
+                    .any(|reason| matches!(reason, DecisionReason::ManualRequest)));
+            }
+            other => panic!("expected Decision, got {other:?}"),
+        }
+
+        // Авто-запрос (manual=false) — прежнее поведение: Keep.
+        let (response, _dirty) = app.handle_request(
+            ClientRequest::ConvertToken {
+                token: "jerk".to_string(),
+                context: myswitcher_core::DecisionContext::default(),
+            },
+            "idle",
+        );
+        match response {
+            DaemonResponse::Decision(decision) => {
+                assert_eq!(decision.action, DecisionAction::Keep);
+            }
+            other => panic!("expected Decision, got {other:?}"),
+        }
+    }
+
     #[test]
     fn user_rule_remove_missing_word_is_not_an_error() {
         let temp = TempDir::new().expect("failed to create temp dir");
         let mut app = test_app(&temp);
 
-        let response = app.handle_request(
+        let (response, _dirty) = app.handle_request(
             ClientRequest::UserRuleRemove {
                 word: "ghost".to_string(),
             },
@@ -757,6 +793,46 @@ mod tests {
         }
     }
 
+    /// T3 (c): handle_request не выполняет flush_dirty (дисковый I/O — 5
+    /// синхронных JSON-записей) под мьютексом: dirty-флаг возвращается
+    /// вызывающему, сохранение выполняется после drop(guard) — как предписывает
+    /// комментарий handle_convert_last_word («persist() after releasing any
+    /// locks»). До flush конфиг на диск не записан; flush вызывающего
+    /// сохраняет состояние и сбрасывает флаги.
+    #[test]
+    fn handle_request_defers_flush_to_caller_after_lock_release() {
+        let temp = TempDir::new().expect("failed to create temp dir");
+        let mut app = test_app(&temp);
+        let config_path = temp.path().join("config/config.toml");
+        assert!(
+            !config_path.exists(),
+            "test app must not have a saved config yet"
+        );
+
+        let (response, dirty) =
+            app.handle_request(ClientRequest::SetAutoSwitch { enabled: false }, "idle");
+        assert!(matches!(response, DaemonResponse::Ack { .. }));
+        assert!(dirty, "SetAutoSwitch must report dirty state to the caller");
+        assert!(
+            app.config_dirty && app.runtime_dirty,
+            "handle_request must leave flushing to the caller"
+        );
+        assert!(
+            !config_path.exists(),
+            "handle_request must not save the config under the lock"
+        );
+
+        // Вызывающий (run_ipc_server) сохраняет dirty-состояние после drop(guard).
+        app.flush_dirty().expect("caller flush must succeed");
+        assert!(!app.config_dirty && !app.runtime_dirty);
+        let saved = std::fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains("auto_switch = false"), "config: {saved}");
+
+        // Запрос без побочных эффектов при чистых флагах не требует flush.
+        let (_, dirty) = app.handle_request(ClientRequest::Stats, "idle");
+        assert!(!dirty, "clean state must not request a flush");
+    }
+
     #[test]
     fn reload_picks_up_manual_user_rules_edits() {
         let temp = TempDir::new().expect("failed to create temp dir");
@@ -768,10 +844,98 @@ mod tests {
         std::fs::create_dir_all(rules_path.parent().unwrap()).unwrap();
         std::fs::write(&rules_path, edited).unwrap();
 
-        let response = app.handle_request(ClientRequest::ReloadConfig, "idle");
+        let (response, _dirty) = app.handle_request(ClientRequest::ReloadConfig, "idle");
         assert!(matches!(response, DaemonResponse::Ack { .. }));
         assert_eq!(app.engine.user_rules.len(), 1);
         assert!(app.engine.user_rules.lookup("РУДДЩ").is_some());
+    }
+
+    // learning wiring: конфиг управляет движком и стором.
+
+    /// learning.enabled=false прокидывается из конфига в движок
+    /// (`EngineConfig::learning_enabled` через `engine_config`), наблюдение
+    /// не растит стор.
+    #[test]
+    fn learning_disabled_wires_flag_into_engine_and_stops_observation() {
+        use myswitcher_core::{Decision, Layout};
+
+        let temp = TempDir::new().expect("failed to create temp dir");
+        let mut config = AppConfig::default();
+        config.learning.enabled = false;
+        let paths = test_paths(temp.path());
+        paths.ensure().expect("failed to create test dirs");
+        let mut app = DaemonApp::from_config(
+            config,
+            paths.config_path.clone(),
+            paths,
+            DaemonStats::default(),
+        )
+        .expect("failed to build daemon app");
+
+        assert!(
+            !app.engine.config.learning_enabled,
+            "learning.enabled=false must reach EngineConfig"
+        );
+
+        // Ручная поправка при выключенном learning стор не пополняет
+        // (гейт наблюдения в observe_manual_correction).
+        let decision = Decision::replace(
+            "привет".to_string(),
+            Some(Layout::Ru),
+            1.0,
+            vec![DecisionReason::ManualRequest],
+            String::new(),
+        );
+        app.observe_manual_correction("превет", "привет", Layout::Ru, &decision);
+        assert!(app.engine.learning.entries.is_empty());
+    }
+
+    /// learning.max_entries из конфига действует при загрузке: oversize
+    /// learning.json обрезается, лимит запоминается в сторе (with_limit /
+    /// enforce_limit).
+    #[test]
+    fn learning_max_entries_from_config_enforced_on_load() {
+        use myswitcher_core::{Layout, LearningStore};
+
+        let temp = TempDir::new().expect("failed to create temp dir");
+        let paths = test_paths(temp.path());
+        paths.ensure().expect("failed to create test dirs");
+
+        // learning.json с 5 записями (без поля лимита — как старый файл);
+        // последняя — частая, чтобы детерминированно пережить обрезку.
+        let mut store = LearningStore::default();
+        for index in 0..5 {
+            store.observe(
+                &format!("typed-{index}"),
+                &format!("corrected-{index}"),
+                Layout::Ru,
+            );
+        }
+        store.observe("typed-4", "corrected-4", Layout::Ru);
+        store.observe("typed-4", "corrected-4", Layout::Ru);
+        myswitcher_config::save_json(&paths.learning_path, &store)
+            .expect("failed to write learning.json");
+
+        let mut config = AppConfig::default();
+        config.learning.max_entries = 3;
+        let app = DaemonApp::from_config(
+            config,
+            paths.config_path.clone(),
+            paths,
+            DaemonStats::default(),
+        )
+        .expect("failed to build daemon app");
+
+        assert_eq!(app.engine.learning.entries.len(), 3);
+        assert_eq!(app.engine.learning.max_entries, Some(3));
+        assert!(
+            app.engine
+                .learning
+                .entries
+                .iter()
+                .any(|entry| entry.corrected == "corrected-4"),
+            "frequent entries must survive the config-driven limit"
+        );
     }
 
     /// Приёмка T4.3: crash-state восстанавливает флаг авто-режима — и в
@@ -791,7 +955,6 @@ mod tests {
             timestamp: Utc::now(),
             active_layout: Layout::Ru,
             auto_switch_enabled: false,
-            current_token: String::new(),
             backend_name: "evdev".to_string(),
             stats: CrashStats::default(),
         };

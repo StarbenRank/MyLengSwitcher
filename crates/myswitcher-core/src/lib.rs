@@ -15,18 +15,15 @@ pub mod yo;
 
 pub use engine::{DecisionEngine, EngineConfig};
 pub use learning::LearningStore;
-pub use lexicon::{are_dictionaries_loaded, get_dictionary_stats, LexiconStore};
+pub use lexicon::{are_dictionaries_loaded, LexiconStore};
 pub use models::{
     CandidateExplanation, Decision, DecisionAction, DecisionContext, DecisionExplanation,
     DecisionReason, ExceptionSet, FieldKind, Layout, TinyModelExplanation,
 };
 pub use noise_gate::{is_noise_word, NoiseGateConfig};
-pub use pair_dictionary::{
-    normalize_key as normalize_pair_key, PairDictionary, PairDictionaryConfig, PairDictionaryError,
-    PairEntry,
-};
+pub use pair_dictionary::{PairDictionary, PairDictionaryConfig, PairDictionaryError, PairEntry};
 pub use tiny_nn::{
-    extract_features as extract_tiny_features, TinyAssistant, TinyFeatureVector,
-    TinyFeedbackSample, TinyFeedbackSource, TinyInference, TinyModelClass, TinyModelConfig,
+    TinyAssistant, TinyFeatureVector, TinyFeedbackSample, TinyFeedbackSource, TinyInference,
+    TinyModelClass, TinyModelConfig,
 };
 pub use user_rules::{UserRule, UserRuleStore, UserRuleTarget};

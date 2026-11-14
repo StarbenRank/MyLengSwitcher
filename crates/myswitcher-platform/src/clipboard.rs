@@ -1,10 +1,16 @@
 //! Clipboard backend module for selected text conversion.
 //!
-//! The code is intentionally conservative: MySwitcher must start cleanly even on
-//! systems without `wl-copy` / `wl-paste` / `xclip` / `xsel`, and diagnostics
+//! The code is intentionally conservative: MySwitcher must start cleanly even
+//! on systems without `wl-copy` / `wl-paste` / `xclip` / `xsel`, and diagnostics
 //! must clearly report that selected-text conversion is unavailable.
+//!
+//! Primary selection is read only through tools that really access it
+//! (`xclip`, `xsel`, `wl-paste`). `arboard` always talks to the CLIPBOARD
+//! selection, so it is never used for `get_selection` and survives only as
+//! the write fallback inside [`ClipboardBackend::set_clipboard`].
 
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Default timeout for clipboard selection operations in milliseconds.
@@ -20,9 +26,12 @@ enum ClipboardTarget {
 }
 
 /// Clipboard backend selection.
+///
+/// В enum попадают только бэкенды с настоящим primary selection; `arboard`
+/// (читает только CLIPBOARD) вариантом не является и используется как
+/// запасной способ записи в [`ClipboardBackend::set_clipboard`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardBackend {
-    Arboard,
     Xclip,
     Xsel,
     WlClipboard,
@@ -50,54 +59,46 @@ impl std::error::Error for ClipboardError {}
 
 impl ClipboardBackend {
     pub fn get_selection(self, timeout_ms: u64) -> ClipboardResult<String> {
-        match self {
-            ClipboardBackend::Arboard => get_arboard_text(),
-            _ => self.read_target(ClipboardTarget::Primary, timeout_ms),
-        }
+        self.read_target(ClipboardTarget::Primary, timeout_ms)
     }
 
-    pub fn set_selection(self, text: &str) -> ClipboardResult<()> {
-        match self {
-            ClipboardBackend::Arboard => set_arboard_text(text),
-            _ => self.write_target(ClipboardTarget::Primary, text),
-        }
-    }
-
-    pub fn clear_selection(self) -> ClipboardResult<()> {
-        self.set_selection("")
-    }
-
+    /// Читает CLIPBOARD (не primary) — paste-путь замены выделения (K12a):
+    /// сохранить старый текст перед записью replacement.
     pub fn get_clipboard(self, timeout_ms: u64) -> ClipboardResult<String> {
         self.read_target(ClipboardTarget::Clipboard, timeout_ms)
     }
 
+    pub fn set_selection(self, text: &str) -> ClipboardResult<()> {
+        self.write_target(ClipboardTarget::Primary, text)
+    }
+
+    /// Пишет в CLIPBOARD утилитой бэкенда; при неудаче пробует запасной путь
+    /// через arboard, который пишет CLIPBOARD напрямую, без внешних утилит.
     pub fn set_clipboard(self, text: &str) -> ClipboardResult<()> {
         self.write_target(ClipboardTarget::Clipboard, text)
+            .or_else(|command_error| set_arboard_text(text).map_err(|_| command_error))
+    }
+
+    /// Есть ли у бэкенда настоящий доступ к primary selection.
+    pub fn supports_primary_selection(self) -> bool {
+        matches!(
+            self,
+            ClipboardBackend::Xclip | ClipboardBackend::Xsel | ClipboardBackend::WlClipboard
+        )
     }
 
     fn read_target(self, target: ClipboardTarget, timeout_ms: u64) -> ClipboardResult<String> {
-        match self {
-            ClipboardBackend::Arboard => get_arboard_text(),
-            _ => {
-                let (command, args) = self.read_command(target);
-                run_read_command(command, &args, timeout_ms)
-            }
-        }
+        let (command, args) = self.read_command(target);
+        run_read_command(command, &args, timeout_ms)
     }
 
     fn write_target(self, target: ClipboardTarget, text: &str) -> ClipboardResult<()> {
-        match self {
-            ClipboardBackend::Arboard => set_arboard_text(text),
-            _ => {
-                let (command, args) = self.write_command(target);
-                run_write_command(command, &args, text)
-            }
-        }
+        let (command, args) = self.write_command(target);
+        run_write_command(command, &args, text)
     }
 
     fn read_command(self, target: ClipboardTarget) -> (&'static str, Vec<&'static str>) {
         match (self, target) {
-            (ClipboardBackend::Arboard, _) => ("", vec![]),
             (ClipboardBackend::Xclip, ClipboardTarget::Primary) => {
                 ("xclip", vec!["-o", "-selection", "primary"])
             }
@@ -121,7 +122,6 @@ impl ClipboardBackend {
 
     fn write_command(self, target: ClipboardTarget) -> (&'static str, Vec<&'static str>) {
         match (self, target) {
-            (ClipboardBackend::Arboard, _) => ("", vec![]),
             (ClipboardBackend::Xclip, ClipboardTarget::Primary) => {
                 ("xclip", vec!["-i", "-selection", "primary"])
             }
@@ -143,26 +143,13 @@ impl ClipboardBackend {
 
     fn is_available(self) -> bool {
         match self {
-            ClipboardBackend::Arboard => arboard_available(),
-            ClipboardBackend::Xclip => command_exists("xclip"),
-            ClipboardBackend::Xsel => command_exists("xsel"),
+            ClipboardBackend::Xclip => crate::command_exists("xclip"),
+            ClipboardBackend::Xsel => crate::command_exists("xsel"),
             ClipboardBackend::WlClipboard => {
-                command_exists("wl-copy") && command_exists("wl-paste")
+                crate::command_exists("wl-copy") && crate::command_exists("wl-paste")
             }
         }
     }
-}
-
-fn arboard_available() -> bool {
-    arboard::Clipboard::new().is_ok()
-}
-
-fn get_arboard_text() -> ClipboardResult<String> {
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|error| ClipboardError::CommandFailed(format!("arboard: {error}")))?;
-    clipboard
-        .get_text()
-        .map_err(|error| ClipboardError::CommandFailed(format!("arboard get_text: {error}")))
 }
 
 fn set_arboard_text(text: &str) -> ClipboardResult<()> {
@@ -173,37 +160,26 @@ fn set_arboard_text(text: &str) -> ClipboardResult<()> {
         .map_err(|error| ClipboardError::CommandFailed(format!("arboard set_text: {error}")))
 }
 
+static CLIPBOARD_BACKEND: OnceLock<Option<ClipboardBackend>> = OnceLock::new();
+
+/// Возвращает бэкенд с настоящим primary selection или `None`, если не
+/// установлены ни xclip, ни xsel, ни wl-clipboard. Выбор кэшируется на жизнь
+/// процесса: набор утилит в PATH у запущенного демона не меняется.
 pub fn get_clipboard_backend() -> Option<ClipboardBackend> {
-    if ClipboardBackend::Arboard.is_available() {
-        return Some(ClipboardBackend::Arboard);
-    }
-    if ClipboardBackend::Xclip.is_available() {
-        return Some(ClipboardBackend::Xclip);
-    }
-    if ClipboardBackend::Xsel.is_available() {
-        return Some(ClipboardBackend::Xsel);
-    }
-    if ClipboardBackend::WlClipboard.is_available() {
-        return Some(ClipboardBackend::WlClipboard);
-    }
-    None
-}
-
-pub fn get_selection() -> Option<String> {
-    let backend = get_clipboard_backend()?;
-    backend.get_selection(DEFAULT_SELECTION_TIMEOUT_MS).ok()
-}
-
-pub fn set_selection(text: &str) -> bool {
-    get_clipboard_backend()
-        .map(|backend| backend.set_selection(text).is_ok())
-        .unwrap_or(false)
-}
-
-pub fn clear_selection() -> bool {
-    get_clipboard_backend()
-        .map(|backend| backend.clear_selection().is_ok())
-        .unwrap_or(false)
+    *CLIPBOARD_BACKEND.get_or_init(|| {
+        let backend = [
+            ClipboardBackend::Xclip,
+            ClipboardBackend::Xsel,
+            ClipboardBackend::WlClipboard,
+        ]
+        .into_iter()
+        .find(|backend| backend.is_available());
+        tracing::debug!(
+            backend = ?backend,
+            "clipboard backend resolved once for process lifetime"
+        );
+        backend
+    })
 }
 
 fn run_read_command(command: &str, args: &[&str], timeout_ms: u64) -> ClipboardResult<String> {
@@ -292,14 +268,6 @@ fn run_write_command(command: &str, args: &[&str], input: &str) -> ClipboardResu
     Ok(())
 }
 
-fn command_exists(name: &str) -> bool {
-    Command::new("sh")
-        .args(["-lc", &format!("command -v {name} >/dev/null 2>&1")])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +300,19 @@ mod tests {
     }
 
     #[test]
+    fn get_clipboard_reads_clipboard_target() {
+        // K12a: get_clipboard читает CLIPBOARD (а не primary), теми же
+        // утилитами, что и set_clipboard пишет.
+        let backend = ClipboardBackend::WlClipboard;
+        let (read_cmd, read_args) = backend.read_command(ClipboardTarget::Clipboard);
+        let (write_cmd, write_args) = backend.write_command(ClipboardTarget::Clipboard);
+        assert_eq!(read_cmd, "wl-paste");
+        assert_eq!(read_args, vec!["--no-newline"]);
+        assert_eq!(write_cmd, "wl-copy");
+        assert!(write_args.is_empty());
+    }
+
+    #[test]
     fn wl_clipboard_uses_copy_and_paste_binaries() {
         let backend = ClipboardBackend::WlClipboard;
         let (read_cmd, read_args) = backend.read_command(ClipboardTarget::Primary);
@@ -358,9 +339,27 @@ mod tests {
                         ClipboardBackend::Xclip
                             | ClipboardBackend::Xsel
                             | ClipboardBackend::WlClipboard
-                            | ClipboardBackend::Arboard
                     )
                 )
         );
+    }
+
+    #[test]
+    fn detected_backend_always_supports_primary_selection() {
+        // Arboard (только CLIPBOARD) никогда не возвращается как бэкенд.
+        if let Some(backend) = get_clipboard_backend() {
+            assert!(backend.supports_primary_selection());
+        }
+    }
+
+    #[test]
+    fn every_variant_supports_primary_selection() {
+        for backend in [
+            ClipboardBackend::Xclip,
+            ClipboardBackend::Xsel,
+            ClipboardBackend::WlClipboard,
+        ] {
+            assert!(backend.supports_primary_selection());
+        }
     }
 }

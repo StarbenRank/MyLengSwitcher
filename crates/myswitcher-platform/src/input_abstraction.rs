@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use evdev::{
     uinput::{VirtualDevice, VirtualDeviceBuilder},
-    AttributeSet, Device, EventType, InputEvent, Key,
+    AttributeSet, Device, EventType, InputEvent, Key, LedType,
 };
 use myswitcher_core::Layout;
 use x11rb::{
@@ -27,14 +27,24 @@ pub enum MouseButton {
 /// passive evdev mouse reader).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformInputEvent {
-    KeyPress { key: Key },
-    KeyRelease { key: Key },
+    KeyPress {
+        key: Key,
+    },
+    KeyRelease {
+        key: Key,
+    },
     // Repeat events are treated as Press for simplicity
-    KeyRepeat { key: Key },
+    KeyRepeat {
+        key: Key,
+    },
     /// Mouse button press. Serves only as a word boundary — the mouse is
     /// never captured, replayed or otherwise disturbed.
-    MousePress { button: MouseButton },
-    MouseRelease { button: MouseButton },
+    MousePress {
+        button: MouseButton,
+    },
+    MouseRelease {
+        button: MouseButton,
+    },
 }
 
 impl PlatformInputEvent {
@@ -143,7 +153,107 @@ pub trait Injector: Send {
         }
         Ok(())
     }
+    /// Пачка кликов одной клавиши: фаза стирания backspace'ами без пауз между
+    /// событиями (K6). Дефолт — последовательные emit_key_click (соблюдает
+    /// встроенные задержки реализации); uinput-реализация переопределяет:
+    /// все пары press/release уходят одним write'ом, что сужает окно гонки
+    /// между стиранием и вводом пользователя.
+    fn emit_key_clicks(&mut self, key: Key, count: usize) -> Result<()> {
+        for _ in 0..count {
+            self.emit_key_click(key)?;
+        }
+        Ok(())
+    }
+    /// Пачка кейстроков перенабора (K11): фаза перенабора замены без пауз
+    /// между символами — демон больше не вставляет per_char_delay, реализации
+    /// сами определяют темп. Дефолт — посимвольный цикл (shift-press →
+    /// click → shift-release), ровно порядок событий emit_char:
+    /// X11TestInjector наследует его, его встроенная задержка 12 мс/событие
+    /// (emit_key_press/release) сохраняет темп. UinputInjector переопределяет:
+    /// все press/release уходят одним write'ом (один SYN_REPORT), как
+    /// emit_key_clicks для backspace (K6) — пользовательский ввод не
+    /// вписывается между символами перенабора.
+    fn emit_keystrokes(&mut self, keys: &[KeyStroke]) -> Result<()> {
+        for keystroke in keys {
+            if keystroke.shift {
+                self.emit_key_press(Key::KEY_LEFTSHIFT)?;
+            }
+            self.emit_key_click(keystroke.key)?;
+            if keystroke.shift {
+                self.emit_key_release(Key::KEY_LEFTSHIFT)?;
+            }
+        }
+        Ok(())
+    }
+    /// Тап Ctrl+V одним батчем (K12a, паритет Caramba paste_text_action —
+    /// вектор {VK_LCONTROL, 'V'} одним SendInput): CTRL down → V press →
+    /// V release → CTRL up. Отдельный метод, а не emit_keystrokes:
+    /// KeyStroke выражает только shift-модификатор вокруг клика, удержание
+    /// CTRL между нажатием и отпусканием V выразить нельзя. Дефолт —
+    /// три вызова press/click/release (X11TestInjector наследует его);
+    /// UinputInjector переопределяет: все четыре события одним write'ом
+    /// (один SYN_REPORT), как emit_key_clicks/emit_keystrokes (K6/K11).
+    fn emit_ctrl_v(&mut self) -> Result<()> {
+        self.emit_key_press(Key::KEY_LEFTCTRL)?;
+        self.emit_key_click(Key::KEY_V)?;
+        self.emit_key_release(Key::KEY_LEFTCTRL)
+    }
     fn backend_name(&self) -> &'static str;
+}
+
+/// События пачки кликов одной клавиши: `count` пар press/release подряд.
+/// Отдельная чистая функция — чтобы порядок батча (press, release, press, ...)
+/// проверялся юнит-тестом без /dev/uinput.
+pub fn key_click_batch_events(key: Key, count: usize) -> Vec<InputEvent> {
+    let mut events = Vec::with_capacity(count * 2);
+    for _ in 0..count {
+        events.push(InputEvent::new(EventType::KEY, key.code(), 1));
+        events.push(InputEvent::new(EventType::KEY, key.code(), 0));
+    }
+    events
+}
+
+/// События пачки кейстроков перенабора (K11): для каждого keystroke —
+/// shift-press (если нужен), key press, key release, shift-release (если
+/// нужен). Порядок ровно такой, как у посимвольного emit_char-цикла, без
+/// пауз — вся пачка уходит одним write'ом (один SYN_REPORT). Shift-группировка
+/// посимвольная (без «залипания» между символами) — как в emit_char.
+/// Отдельная чистая функция — чтобы порядок и shift-флаги батча проверялись
+/// юнит-тестом без /dev/uinput.
+pub fn keystroke_batch_events(keys: &[KeyStroke]) -> Vec<InputEvent> {
+    let mut events = Vec::with_capacity(keys.len() * 4);
+    for keystroke in keys {
+        if keystroke.shift {
+            events.push(InputEvent::new(
+                EventType::KEY,
+                Key::KEY_LEFTSHIFT.code(),
+                1,
+            ));
+        }
+        events.push(InputEvent::new(EventType::KEY, keystroke.key.code(), 1));
+        events.push(InputEvent::new(EventType::KEY, keystroke.key.code(), 0));
+        if keystroke.shift {
+            events.push(InputEvent::new(
+                EventType::KEY,
+                Key::KEY_LEFTSHIFT.code(),
+                0,
+            ));
+        }
+    }
+    events
+}
+
+/// События тапа Ctrl+V (K12a, паритет Caramba paste_text_action): CTRL down →
+/// V press → V release → CTRL up — вставка из CLIPBOARD, куда paste-путь
+/// уже записал replacement. Отдельная чистая функция — чтобы порядок и коды
+/// батча проверялись юнит-тестом без /dev/uinput.
+pub fn ctrl_v_batch_events() -> Vec<InputEvent> {
+    vec![
+        InputEvent::new(EventType::KEY, Key::KEY_LEFTCTRL.code(), 1),
+        InputEvent::new(EventType::KEY, Key::KEY_V.code(), 1),
+        InputEvent::new(EventType::KEY, Key::KEY_V.code(), 0),
+        InputEvent::new(EventType::KEY, Key::KEY_LEFTCTRL.code(), 0),
+    ]
 }
 
 /// Injector using Linux uinput (evdev virtual device).
@@ -188,6 +298,46 @@ impl Injector for UinputInjector {
         self.device
             .emit(&[InputEvent::new(EventType::KEY, key.code(), 0)])
             .with_context(|| format!("uinput: failed to emit key release {}", key.code()))
+    }
+
+    fn emit_key_clicks(&mut self, key: Key, count: usize) -> Result<()> {
+        // K6: вся пачка одним write'ом (один SYN_REPORT): стирающая фаза
+        // автозамены почти мгновенна, гонка с набираемым текстом сводится
+        // к микро-окну между решением и этим write'ом.
+        if count == 0 {
+            return Ok(());
+        }
+        let events = key_click_batch_events(key, count);
+        self.device.emit(&events).with_context(|| {
+            format!(
+                "uinput: failed to emit {count} clicks of key {}",
+                key.code()
+            )
+        })
+    }
+
+    fn emit_keystrokes(&mut self, keys: &[KeyStroke]) -> Result<()> {
+        // K11: весь перенабор одним write'ом (один SYN_REPORT), как батч
+        // backspace'ов (K6): посимвольный per_char_delay исчезает,
+        // пользовательский ввод не вписывается между символами перенабора.
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let events = keystroke_batch_events(keys);
+        self.device
+            .emit(&events)
+            .with_context(|| format!("uinput: failed to emit a batch of {} keystrokes", keys.len()))
+    }
+
+    fn emit_ctrl_v(&mut self) -> Result<()> {
+        // K12a: весь тап Ctrl+V одним write'ом (один SYN_REPORT), как батчи
+        // backspace'ов (K6) и перенабора (K11): приложение получает связку
+        // Ctrl+V атомарно — пользовательский ввод не вписывается между
+        // CTRL down и отпусканием V.
+        let events = ctrl_v_batch_events();
+        self.device
+            .emit(&events)
+            .context("uinput: failed to emit Ctrl+V paste batch")
     }
 
     fn backend_name(&self) -> &'static str {
@@ -255,10 +405,75 @@ impl Injector for X11TestInjector {
 }
 
 // ---------------------------------------------------------------------------
+// K12c: фактический CapsLock по LED физических клавиатур
+// ---------------------------------------------------------------------------
+
+/// Эффективный CapsLock для инъекции замены: LED-факт приоритетнее
+/// tracked-модели (ModifierState.caps_lock демона). Системные хоткеи и
+/// композитор могут переключать CapsLock мимо KEY_CAPSLOCK-событий —
+/// инъекция по рассинхронизированной tracked-модели даёт «все буквы
+/// заглавные» (или наоборот). `fact = None` — факт недоступен (нет доступа
+/// к /dev/input, ни одного читаемого устройства): откат к tracked.
+pub fn effective_caps_lock(tracked: bool, fact: Option<bool>) -> bool {
+    fact.unwrap_or(tracked)
+}
+
+/// Фактическое состояние CapsLock по LED_CAPSL физических клавиатур.
+///
+/// Читает EVIOCGLED (`Device::get_led_state` из evdev) с каждого
+/// физического клавиатурного устройства ([`is_led_query_keyboard`],
+/// собственное uinput-устройство демона исключено). Свечение LED_CAPSL
+/// хотя бы на одном читаемом устройстве — `Some(true)`, ни на одном —
+/// `Some(false)`. Ни одного читаемого клавиатурного устройства (среда без
+/// /dev/input, права, все запросы упали) — `None`: вызывающий код откатывается
+/// к tracked-модели ([`effective_caps_lock`]).
+///
+/// Устройств может быть несколько (встроенная клавиатура + USB): композиторы
+/// синхронизируют LED по всем клавиатурам группы, но рассинхрон отдельных
+/// устройств возможен — консервативная политика «хотя бы один ON».
+pub fn query_physical_caps_lock() -> Option<bool> {
+    let mut readable = false;
+    let mut any_on = false;
+    for (path, device) in evdev::enumerate() {
+        let path_string = path.display().to_string();
+        let name = device.name().unwrap_or("unknown").to_string();
+        if is_own_virtual_keyboard(&name, &path_string) || !is_led_query_keyboard(&device) {
+            continue;
+        }
+        // EVIOCGLED: снимок LED-разрядов устройства; нечитаемое устройство
+        // (права, исчезло между enumerate и запросом) — пропустить молча.
+        let Ok(leds) = device.get_led_state() else {
+            continue;
+        };
+        readable = true;
+        if leds.contains(LedType::LED_CAPSL) {
+            any_on = true;
+        }
+    }
+    readable.then_some(any_on)
+}
+
+/// Клавиатурное устройство для LED-запроса: буквенные клавиши A/Z/Space/
+/// Enter — та же эвристика, что у демона при выборе клавиатур для захвата
+/// (interactive.rs `is_keyboard_device`). Мышь/тачпад, у которых EVIOCGLED
+/// просто вернул бы нули, отсекаются до запроса.
+fn is_led_query_keyboard(device: &Device) -> bool {
+    device
+        .supported_keys()
+        .map(|keys| {
+            keys.contains(Key::KEY_A)
+                && keys.contains(Key::KEY_Z)
+                && keys.contains(Key::KEY_SPACE)
+                && keys.contains(Key::KEY_ENTER)
+        })
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------
 // Keystroke helpers (copied from daemon/interactive.rs to avoid circular deps)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyStroke {
     pub key: Key,
     pub shift: bool,
@@ -282,6 +497,31 @@ pub fn is_boundary(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')' | '(')
 }
 
+/// Layout-aware boundary check for a pressed key (K2, паритет Caramba).
+///
+/// `is_boundary` раскладко-слепа: KEY_COMMA/KEY_DOT/KEY_SEMICOLON дают в EN
+/// ',' '.' ';' — символы границы, но те же физические клавиши в RU дают
+/// буквы «б» «ю» «ж». По аудиту (docs/audit-2026-11-13.md, C5/C23/C33) из
+/// 70077 пар парного словаря 7293 (10.4%) содержат , ; . в en-поле и были
+/// недостижимы — токен резался по этим символам до конвертации, включая
+/// «ж»→«;» (2149 пар), о котором known-issues K2 не знал.
+///
+/// Правило: если `char_in_token_layout` — это ровно EN-вывод одной из трёх
+/// клавиш и та же клавиша в `other_layout` даёт букву («б»/«ю»/«ж» для Ru),
+/// клавиша НЕ режет токен: демон допишет символ в токен, и remap_token сам
+/// превратит его в букву на следующей настоящей границе. Сдвинутые варианты
+/// (':' '<' '>'), прочие клавиши и все остальные символы ведут себя как
+/// раньше — через [`is_boundary`].
+pub fn is_boundary_key(key: Key, char_in_token_layout: char, other_layout: Layout) -> bool {
+    let ambiguous_letter_key = matches!(key, Key::KEY_COMMA | Key::KEY_DOT | Key::KEY_SEMICOLON)
+        && key_to_char(Layout::EnUs, key, false, false) == Some(char_in_token_layout)
+        && key_to_char(other_layout, key, false, false).is_some_and(char::is_alphabetic);
+    if ambiguous_letter_key {
+        return false;
+    }
+    is_boundary(char_in_token_layout)
+}
+
 // ---------------------------------------------------------------------------
 // Тест-байпас собственного uinput-устройства (T1.6 (d), паритет
 // CARAMBA_ACCEPT_TEST_INPUT)
@@ -294,7 +534,11 @@ pub fn is_boundary(ch: char) -> bool {
 /// через виртуальное устройство; по умолчанию собственные устройства
 /// фильтруются, чтобы инъекции не зацикливались.
 pub fn accept_test_input() -> bool {
-    parse_test_input_flag(std::env::var("MYSWITCHER_ACCEPT_TEST_INPUT").ok().as_deref())
+    parse_test_input_flag(
+        std::env::var("MYSWITCHER_ACCEPT_TEST_INPUT")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Чистый разбор значения флага: включено только явное `1` (после trim).
@@ -309,7 +553,12 @@ fn parse_test_input_flag(value: Option<&str>) -> bool {
 /// с именем `MySwitcher Virtual Keyboard` (инжектор демона) и устройства
 /// с `/dev/uinput` в пути; с байпасом — принимаются любые.
 pub fn is_own_virtual_keyboard(name: &str, path: &str) -> bool {
-    is_own_device_by_marker(name, path, "myswitcher virtual keyboard", accept_test_input())
+    is_own_device_by_marker(
+        name,
+        path,
+        "myswitcher virtual keyboard",
+        accept_test_input(),
+    )
 }
 
 /// Чистое ядро фильтра: `accept_test` передаётся обёрткой из
@@ -571,5 +820,318 @@ mod tests {
             "myswitcher virtual keyboard",
             true
         ));
+    }
+
+    // --- K2: граница по клавише (is_boundary_key) ---------------------------
+
+    #[test]
+    fn comma_dot_semicolon_keys_in_en_token_with_ru_other_are_not_boundary() {
+        // «абажур» в EN — клавиши ',','.',...: KEY_COMMA даёт ',', но в RU это
+        // «б» — токен не режется (аудит C33: 4423 пары с ',' от «б»).
+        assert!(!is_boundary_key(Key::KEY_COMMA, ',', Layout::Ru));
+        // «ю» — KEY_DOT (721 пара с '.'), «ж» — KEY_SEMICOLON (2149 пар с ';',
+        // о которых known-issues K2 не знал).
+        assert!(!is_boundary_key(Key::KEY_DOT, '.', Layout::Ru));
+        assert!(!is_boundary_key(Key::KEY_SEMICOLON, ';', Layout::Ru));
+    }
+
+    #[test]
+    fn space_and_other_keys_are_boundary() {
+        // Пробел/Enter — границы при любой паре раскладок.
+        assert!(is_boundary_key(Key::KEY_SPACE, ' ', Layout::Ru));
+        assert!(is_boundary_key(Key::KEY_SPACE, ' ', Layout::EnUs));
+        assert!(is_boundary_key(Key::KEY_ENTER, '\n', Layout::Ru));
+        // Буквенные клавиши не в тройке — старое поведение.
+        assert!(!is_boundary_key(Key::KEY_A, 'a', Layout::Ru));
+    }
+
+    #[test]
+    fn comma_key_in_ru_token_is_not_boundary() {
+        // В RU-токене символ «б» — уже буква: старый is_boundary и так даёт
+        // false, а EN-вывод ',' — не буква, исключение не срабатывает.
+        assert!(!is_boundary_key(Key::KEY_COMMA, 'б', Layout::EnUs));
+        assert!(!is_boundary_key(Key::KEY_DOT, 'ю', Layout::EnUs));
+        assert!(!is_boundary_key(Key::KEY_SEMICOLON, 'ж', Layout::EnUs));
+    }
+
+    #[test]
+    fn boundary_key_keeps_old_behaviour_for_other_symbols() {
+        // Сдвинутые варианты ведут себя как раньше (старое поведение для
+        // прочих символов не изменилось): ':' был и остаётся границей,
+        // '<' '>' в набор is_boundary никогда не входили. Исключение
+        // привязано к EN-выводу клавиши без shift.
+        assert!(is_boundary_key(Key::KEY_SEMICOLON, ':', Layout::Ru));
+        assert!(!is_boundary_key(Key::KEY_COMMA, '<', Layout::Ru));
+        assert!(!is_boundary_key(Key::KEY_DOT, '>', Layout::Ru));
+        // Несоответствие символа клавише: ';' не EN-вывод KEY_COMMA.
+        assert!(is_boundary_key(Key::KEY_COMMA, ';', Layout::Ru));
+        // ';'-символ от другой клавиши (Shift+4 в RU) — граница.
+        assert!(is_boundary_key(Key::KEY_4, ';', Layout::Ru));
+        // Другая раскладка тоже EN (или Other → us-вывод): ',' там не буква.
+        assert!(is_boundary_key(Key::KEY_COMMA, ',', Layout::EnUs));
+        assert!(is_boundary_key(
+            Key::KEY_DOT,
+            '.',
+            Layout::Other("de".into())
+        ));
+        // Прочая пунктуация старого набора — границы.
+        assert!(is_boundary_key(Key::KEY_1, '!', Layout::Ru));
+        assert!(is_boundary_key(Key::KEY_9, '(', Layout::Ru));
+    }
+
+    // --- K6 (c): пачка кликов одной клавишей --------------------------------
+
+    #[test]
+    fn key_click_batch_events_interleave_press_release_in_order() {
+        // Батч стирания: `count` пар press/release подряд одной клавишей —
+        // порядок ровно такой, как у последовательных emit_key_click.
+        let events = key_click_batch_events(Key::KEY_BACKSPACE, 3);
+        assert_eq!(events.len(), 6);
+        for (index, event) in events.iter().enumerate() {
+            let expected_value = if index % 2 == 0 { 1 } else { 0 };
+            assert_eq!(event.event_type(), EventType::KEY);
+            assert_eq!(event.code(), Key::KEY_BACKSPACE.code());
+            assert_eq!(event.value(), expected_value, "event #{index}");
+        }
+    }
+
+    #[test]
+    fn key_click_batch_events_empty_for_zero_count() {
+        // count == 0 — пустой батч: вызывающий код и так не зовёт его, но
+        // контракт функции обязан не порождать лишнего SYN_REPORT.
+        assert!(key_click_batch_events(Key::KEY_BACKSPACE, 0).is_empty());
+        assert!(key_click_batch_events(Key::KEY_BACKSPACE, 1).len() == 2);
+    }
+
+    // --- K11 (a): пачка кейстроков перенабора --------------------------------
+
+    #[test]
+    fn keystroke_batch_events_interleave_shift_and_key_press_release_in_order() {
+        // Батч перенабора «Пр » (RU): 'П' — Shift+KEY_G, 'р' — KEY_H,
+        // граница ' ' — KEY_SPACE. Для каждого кейстрока — shift-press (если
+        // нужен), key press, key release, shift-release; порядок ровно как у
+        // посимвольного emit_char-цикла, только без пауз.
+        let keys = [
+            KeyStroke {
+                key: Key::KEY_G,
+                shift: true,
+            },
+            KeyStroke {
+                key: Key::KEY_H,
+                shift: false,
+            },
+            KeyStroke {
+                key: Key::KEY_SPACE,
+                shift: false,
+            },
+        ];
+        let events = keystroke_batch_events(&keys);
+        let pairs: Vec<(u16, i32)> = events
+            .iter()
+            .map(|event| (event.code(), event.value()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (Key::KEY_LEFTSHIFT.code(), 1),
+                (Key::KEY_G.code(), 1),
+                (Key::KEY_G.code(), 0),
+                (Key::KEY_LEFTSHIFT.code(), 0),
+                (Key::KEY_H.code(), 1),
+                (Key::KEY_H.code(), 0),
+                (Key::KEY_SPACE.code(), 1),
+                (Key::KEY_SPACE.code(), 0),
+            ],
+            "exact press/release order with shift flags of the retype batch"
+        );
+        assert!(events.iter().all(|event| event.event_type() == EventType::KEY));
+    }
+
+    #[test]
+    fn keystroke_batch_events_empty_for_no_keystrokes() {
+        // Пустая пачка — пустой write: контракт функции обязан не порождать
+        // лишнего SYN_REPORT (replace_last_token с пустым хвостом).
+        assert!(keystroke_batch_events(&[]).is_empty());
+    }
+
+    // --- K12a: тап Ctrl+V paste-пути ----------------------------------------
+
+    #[test]
+    fn ctrl_v_batch_events_holds_control_around_v_click() {
+        // Батч вставки: CTRL down → V press → V release → CTRL up — CTRL
+        // удерживается между нажатием и отпусканием V (иначе приложение
+        // получит два независимых тапа вместо Ctrl+V).
+        let events = ctrl_v_batch_events();
+        let pairs: Vec<(u16, i32)> = events
+            .iter()
+            .map(|event| (event.code(), event.value()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (Key::KEY_LEFTCTRL.code(), 1),
+                (Key::KEY_V.code(), 1),
+                (Key::KEY_V.code(), 0),
+                (Key::KEY_LEFTCTRL.code(), 0),
+            ],
+            "exact Ctrl+V batch order: ctrl down, V press/release, ctrl up"
+        );
+        assert!(events.iter().all(|event| event.event_type() == EventType::KEY));
+    }
+
+    #[test]
+    fn default_emit_ctrl_v_presses_control_clicks_v_releases_control() {
+        // Дефолт emit_ctrl_v: press CTRL → click V → release CTRL — ровно
+        // порядок батча ctrl_v_batch_events (паритет для X11TestInjector).
+        let mut injector = PressReleaseRecorder::default();
+        injector.emit_ctrl_v().expect("emit_ctrl_v must not fail");
+        assert_eq!(
+            injector.events,
+            vec![
+                (Key::KEY_LEFTCTRL.code(), 1),
+                (Key::KEY_V.code(), 1),
+                (Key::KEY_V.code(), 0),
+                (Key::KEY_LEFTCTRL.code(), 0),
+            ],
+        );
+    }
+
+    /// Мок без переопределений: записи (код, значение) press/release — для
+    /// проверки дефолтной посимвольной реализации emit_keystrokes (её
+    /// наследует X11TestInjector).
+    #[derive(Default)]
+    struct PressReleaseRecorder {
+        events: Vec<(u16, i32)>,
+    }
+
+    impl Injector for PressReleaseRecorder {
+        fn emit_key_press(&mut self, key: Key) -> Result<()> {
+            self.events.push((key.code(), 1));
+            Ok(())
+        }
+
+        fn emit_key_release(&mut self, key: Key) -> Result<()> {
+            self.events.push((key.code(), 0));
+            Ok(())
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "press-release-recorder"
+        }
+    }
+
+    #[test]
+    fn default_emit_keystrokes_repeats_emit_char_event_order() {
+        // Дефолт emit_keystrokes: посимвольный цикл shift-press → click →
+        // shift-release — ровно порядок событий emit_char (паритет для
+        // X11TestInjector), включая межсимвольные shift release/press
+        // между последовательными сдвинутыми символами.
+        let mut via_char = PressReleaseRecorder::default();
+        for ch in "Пр".chars() {
+            via_char
+                .emit_char(Layout::Ru, ch, false)
+                .expect("emit_char must handle RU letters");
+        }
+        let mut via_batch = PressReleaseRecorder::default();
+        via_batch
+            .emit_keystrokes(&[
+                KeyStroke {
+                    key: Key::KEY_G,
+                    shift: true,
+                },
+                KeyStroke {
+                    key: Key::KEY_H,
+                    shift: false,
+                },
+            ])
+            .expect("emit_keystrokes must handle the batch");
+        assert_eq!(via_batch.events, via_char.events);
+        assert_eq!(
+            via_batch.events,
+            vec![
+                (Key::KEY_LEFTSHIFT.code(), 1),
+                (Key::KEY_G.code(), 1),
+                (Key::KEY_G.code(), 0),
+                (Key::KEY_LEFTSHIFT.code(), 0),
+                (Key::KEY_H.code(), 1),
+                (Key::KEY_H.code(), 0),
+            ]
+        );
+    }
+
+    // --- K12c: эффективный CapsLock для инъекции ---------------------------
+
+    #[test]
+    fn effective_caps_lock_fact_takes_priority_over_tracked() {
+        // LED-факт приоритетен в обе стороны: рассинхрон tracked-модели
+        // (KEY_CAPSLOCK мимо ридера) не должен портить инъекцию.
+        assert!(effective_caps_lock(false, Some(true)));
+        assert!(!effective_caps_lock(true, Some(false)));
+    }
+
+    #[test]
+    fn effective_caps_lock_falls_back_to_tracked_without_fact() {
+        // Факт недоступен (нет /dev/input, ни одного читаемого устройства):
+        // работает прежняя tracked-модель.
+        assert!(effective_caps_lock(true, None));
+        assert!(!effective_caps_lock(false, None));
+    }
+
+    #[test]
+    fn led_query_keyboard_filter_matches_letter_keyboards_only() {
+        // Эвристика буквенных клавиатур: A/Z/Space/Enter — как у демона
+        // (interactive.rs is_keyboard_device). Проверяем чистую логику на
+        // сообщениях без /dev/input: достаточно контракта «фильтр живёт на
+        // supported_keys()», сам Device в unit-тесте не конструируется.
+        // (Живая проверка LED-запроса — ignored-тест ниже.)
+        assert!(is_led_query_keyboard_matches(&[
+            Key::KEY_A,
+            Key::KEY_Z,
+            Key::KEY_SPACE,
+            Key::KEY_ENTER
+        ]));
+        assert!(!is_led_query_keyboard_matches(&[
+            Key::BTN_LEFT,
+            Key::BTN_RIGHT
+        ]));
+        assert!(!is_led_query_keyboard_matches(&[
+            Key::KEY_A,
+            Key::KEY_SPACE
+        ]));
+    }
+
+    /// Развёртка эвристики [`is_led_query_keyboard`] для теста без evdev
+    /// Device: множество поддерживаемых клавиш задаётся срезом.
+    fn is_led_query_keyboard_matches(keys: &[Key]) -> bool {
+        let mut set = AttributeSet::<Key>::new();
+        for key in keys {
+            set.insert(*key);
+        }
+        set.contains(Key::KEY_A)
+            && set.contains(Key::KEY_Z)
+            && set.contains(Key::KEY_SPACE)
+            && set.contains(Key::KEY_ENTER)
+    }
+
+    /// Живая интеграционная проверка (K12c): unit-среда не имеет /dev/input —
+    /// запускать вручную на реальной машине: `cargo test -p myswitcher-platform
+    /// -- --ignored query_physical_caps_lock`. Ожидаемо Some(_) на машине с
+    /// физической клавиатурой и правами на /dev/input; None — среда без evdev.
+    #[test]
+    #[ignore = "live: читает /dev/input через EVIOCGLED; unit-среда не может открыть устройства"]
+    fn query_physical_caps_lock_reads_live_led_state() {
+        use crate::capabilities::has_readable_input_device;
+        let fact = query_physical_caps_lock();
+        if has_readable_input_device() {
+            assert!(
+                fact.is_some(),
+                "на машине с читаемыми /dev/input устройствами LED-факт должен быть доступен"
+            );
+        } else {
+            assert_eq!(
+                fact, None,
+                "без /dev/input факт недоступен (fallback tracked)"
+            );
+        }
     }
 }

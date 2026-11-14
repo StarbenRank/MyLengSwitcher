@@ -17,7 +17,6 @@ const DEFAULT_LEARNING_RATE: f32 = 0.08;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TinyModelConfig {
     pub enabled: bool,
-    pub mode: String,
     pub max_samples: usize,
     pub train_on_manual_corrections: bool,
     pub train_on_false_positive_reverts: bool,
@@ -31,7 +30,6 @@ impl Default for TinyModelConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: "assist".to_string(),
             max_samples: 512,
             train_on_manual_corrections: true,
             train_on_false_positive_reverts: true,
@@ -99,7 +97,6 @@ pub struct CandidateSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TinyInference {
     pub features: TinyFeatureVector,
-    pub logits: [f32; CLASS_COUNT],
     pub probabilities: [f32; CLASS_COUNT],
     pub predicted_class: TinyModelClass,
     pub sample_count: usize,
@@ -156,7 +153,6 @@ impl TinyAssistant {
 
         TinyInference {
             features,
-            logits,
             probabilities,
             predicted_class,
             sample_count: self.trained_samples,
@@ -183,10 +179,6 @@ impl TinyAssistant {
         (replace_probability - keep_probability).clamp(-1.0, 1.0)
             * config.confidence_weight.clamp(0.0, 1.0)
             * maturity
-    }
-
-    pub fn has_pending_feedback(&self) -> bool {
-        !self.pending_feedback.is_empty()
     }
 
     pub fn train_pending_feedback(&mut self, config: &TinyModelConfig) -> usize {
@@ -488,8 +480,8 @@ mod tests {
         let features = build_features();
 
         assistant.manual_feedback("ghbdtn", Layout::Ru, features, &config);
-        assert!(assistant.has_pending_feedback());
-        assistant.train_pending_feedback(&config);
+        // Фидбек попадает в очередь обучения: один сэмпл применяется за прогон.
+        assert_eq!(assistant.train_pending_feedback(&config), 1);
         let inference = assistant.infer(features);
 
         assert!(assistant.delta_for_layout(&inference, Layout::Ru, &config) > 0.0);

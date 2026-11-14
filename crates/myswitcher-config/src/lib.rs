@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -47,16 +48,45 @@ impl AppConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
-
         let payload = toml::to_string_pretty(self).context("failed to serialize config")?;
-        fs::write(path, payload).with_context(|| format!("failed to write {}", path.display()))
+        write_atomic(path, &payload)
+    }
+
+    /// Единый резолв эффективных флагов фич: то, что демон реально применит
+    /// после ReloadConfig. `engine.enable_*: Option<bool>` переопределяет
+    /// `general.enable_*`; остальные секции — прямой источник. Единственная
+    /// точка правды — и `engine_config()` (движок), и тумблеры GUI
+    /// (`FeatureToggle::get`) читают отсюда.
+    pub fn effective_flags(&self) -> EffectiveFlags {
+        EffectiveFlags {
+            auto_switch: self.general.auto_switch,
+            typo_fix: self
+                .engine
+                .enable_typo_fix
+                .unwrap_or(self.general.enable_typo_fix),
+            case_fix: self
+                .engine
+                .enable_case_fix
+                .unwrap_or(self.general.enable_case_fix),
+            yofication: self
+                .engine
+                .enable_yofication
+                .unwrap_or(self.general.enable_yofication),
+            allow_manual_in_terminal: self
+                .engine
+                .allow_manual_in_terminal
+                .unwrap_or(self.general.allow_manual_in_terminal),
+            sounds: self.sounds.enabled,
+            notifications: self.notifications.enabled,
+            singleshift: self.features.singleshift,
+            noise_gate: self.engine.noise_gate.enabled,
+            pair_dictionary: self.engine.pair_dictionary.enabled,
+            pair_dictionary_strict: self.engine.pair_dictionary.strict,
+        }
     }
 
     pub fn engine_config(&self) -> EngineConfig {
+        let flags = self.effective_flags();
         EngineConfig {
             min_auto_len: self
                 .engine
@@ -70,29 +100,19 @@ impl AppConfig {
                 .engine
                 .confidence_margin
                 .unwrap_or(self.general.confidence_margin),
-            enable_typo_fix: self
-                .engine
-                .enable_typo_fix
-                .unwrap_or(self.general.enable_typo_fix),
-            enable_case_fix: self
-                .engine
-                .enable_case_fix
-                .unwrap_or(self.general.enable_case_fix),
-            enable_yofication: self
-                .engine
-                .enable_yofication
-                .unwrap_or(self.general.enable_yofication),
-            allow_manual_in_terminal: self
-                .engine
-                .allow_manual_in_terminal
-                .unwrap_or(self.general.allow_manual_in_terminal),
+            enable_typo_fix: flags.typo_fix,
+            enable_case_fix: flags.case_fix,
+            enable_yofication: flags.yofication,
+            allow_manual_in_terminal: flags.allow_manual_in_terminal,
             pair_dictionary: myswitcher_core::PairDictionaryConfig {
-                enabled: self.engine.pair_dictionary.enabled,
-                strict: self.engine.pair_dictionary.strict,
+                enabled: flags.pair_dictionary,
+                strict: flags.pair_dictionary_strict,
             },
             noise_gate: myswitcher_core::NoiseGateConfig {
-                enabled: self.engine.noise_gate.enabled,
+                enabled: flags.noise_gate,
             },
+            learning_enabled: self.learning.enabled,
+            auto_requires_dict_output: self.engine.auto_requires_dict_output,
             tiny_nn: self.tiny_nn.clone(),
         }
     }
@@ -130,8 +150,6 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<()> {
         let wayland_method = self.backend.wayland_method.trim().to_ascii_lowercase();
-        let x11_method = self.backend.x11_method.trim().to_ascii_lowercase();
-        let tiny_mode = self.tiny_nn.mode.trim().to_ascii_lowercase();
         let debug_level = self.debug.level.trim().to_ascii_lowercase();
 
         if let Some(value) = self.engine.min_auto_len {
@@ -194,10 +212,6 @@ impl AppConfig {
             "tiny_nn.min_samples_before_influence must not exceed tiny_nn.max_samples"
         );
         anyhow::ensure!(
-            matches!(tiny_mode.as_str(), "assist"),
-            "tiny_nn.mode supports only \"assist\""
-        );
-        anyhow::ensure!(
             matches!(
                 debug_level.as_str(),
                 "trace" | "debug" | "info" | "warn" | "error" | "off"
@@ -219,10 +233,6 @@ impl AppConfig {
                     | "evdev"
             ),
             "backend.wayland_method must be one of: auto, kde-dbus, gnome, sway-ipc, hyprland-ipc, evdev"
-        );
-        anyhow::ensure!(
-            matches!(x11_method.as_str(), "auto" | "xkb" | "xrecord"),
-            "backend.x11_method must be one of: auto, xkb, xrecord"
         );
         anyhow::ensure!(
             self.backend.kde_dbus_service.is_empty()
@@ -274,6 +284,24 @@ impl AppConfig {
     }
 }
 
+/// Эффективные флаги фич уровня приложения — результат
+/// [`AppConfig::effective_flags`]. Имена полей соответствуют тумблерам
+/// карточки «Фичи» GUI (`FeatureToggle`) и полям `EngineConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveFlags {
+    pub auto_switch: bool,
+    pub typo_fix: bool,
+    pub case_fix: bool,
+    pub yofication: bool,
+    pub allow_manual_in_terminal: bool,
+    pub sounds: bool,
+    pub notifications: bool,
+    pub singleshift: bool,
+    pub noise_gate: bool,
+    pub pair_dictionary: bool,
+    pub pair_dictionary_strict: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub auto_switch: bool,
@@ -299,6 +327,12 @@ pub struct EngineSection {
     /// Enter ('\n') поддерживает автозамену: слово и сам Enter стираются,
     /// слово перенабирается, '\n' инжектируется заново (parity с Caramba).
     pub replace_on_enter: bool,
+    /// K14: авто-Replace remap-кандидата (LayoutMapped) требует словарного
+    /// output: в авто-режиме переложенное слово заменяется только если оно
+    /// имеет вес в словаре целевой раскладки или пришло из парного словаря.
+    /// Нормализационные правки (регистр, ёфикация) и ручной режим не
+    /// ограничиваются.
+    pub auto_requires_dict_output: bool,
     /// Парный словарь ru↔en (T2.1).
     pub pair_dictionary: PairDictionarySection,
     /// Regex-гейт шума Caramba (T2.2).
@@ -318,6 +352,7 @@ impl Default for EngineSection {
             enable_yofication: None,
             allow_manual_in_terminal: None,
             replace_on_enter: true,
+            auto_requires_dict_output: true,
             pair_dictionary: PairDictionarySection::default(),
             noise_gate: NoiseGateSection::default(),
             timings: EngineTimings::default(),
@@ -512,9 +547,6 @@ pub struct BackendConfig {
     /// Wayland method preference: auto, kde-dbus, sway-ipc, hyprland-ipc, evdev
     #[serde(default = "default_wayland_method")]
     pub wayland_method: String,
-    /// X11 method preference: auto, xrecord, xkb
-    #[serde(default = "default_x11_method")]
-    pub x11_method: String,
     #[serde(default = "default_kde_dbus_service")]
     pub kde_dbus_service: String,
     pub monitored_devices: Vec<String>,
@@ -527,10 +559,6 @@ fn default_backend_mode() -> BackendMode {
 }
 
 fn default_wayland_method() -> String {
-    "auto".to_string()
-}
-
-fn default_x11_method() -> String {
     "auto".to_string()
 }
 
@@ -547,7 +575,6 @@ impl Default for BackendConfig {
             enable_x11: true,
             enable_wayland: true,
             wayland_method: "auto".to_string(),
-            x11_method: "auto".to_string(),
             kde_dbus_service: default_kde_dbus_service(),
             monitored_devices: Vec::new(),
             excluded_window_classes: vec![
@@ -726,13 +753,16 @@ impl Default for SoundConfig {
     }
 }
 
-/// `[notifications]`: popup-уведомление об автозамене (T3.1, аналог
+/// `[notifications]`: popup-уведомление о конвертации (T3.1, аналог
 /// SwitchingNotification Caramba). Демон отправляет `org.freedesktop.Notifications.Notify`
 /// в сессионную шину; ошибки DBus пропускаются тихо.
+/// K4: попап сопровождает ТОЛЬКО ручные конвертации (DecisionReason::
+/// ManualRequest) и по умолчанию выключен.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationConfig {
-    /// Уведомление сопровождает автозамену.
+    /// Уведомление сопровождает ручную конвертацию (K4: авто-замены — без
+    /// уведомлений; дефолт выключен).
     pub enabled: bool,
     /// Время показа (мс) — уходит в `expire_timeout` Notify; 0 у части
     /// демонов уведомлений означает «не скрывать никогда», поэтому
@@ -743,7 +773,9 @@ pub struct NotificationConfig {
 impl Default for NotificationConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // K4: по умолчанию выключены — авто-замены не всплывают, попап
+            // включают осознанно (GUI/tray/конфиг) для ручных конвертаций.
+            enabled: false,
             // Паритет Caramba: авто-скрытие popup через 4 с (SetTimer(hwnd,1,4000)).
             timeout_ms: 4000,
         }
@@ -772,6 +804,21 @@ pub struct FeaturesConfig {
     /// только там, где событие фокуса существует — X11 (Wayland активное
     /// окно не отдаёт, см. `capabilities::wayland_capabilities`).
     pub switch_to_en_on_focus: bool,
+    /// DoubleShift над выделением (K10, паритет Caramba): при включённом
+    /// флаге завершённый жест двойного Shift сначала читает primary
+    /// selection (до 500 мс, БЕЗ мьютекса DaemonApp); непустое выделение
+    /// уходит в ConvertSelection-путь, пустое/недоступное — в обычную
+    /// конвертацию последнего слова. Выключенный флаг возвращает жесту
+    /// классическое поведение: всегда последнее слово, чтения selection
+    /// не происходит вовсе. Default on.
+    pub doubleshift_selection: bool,
+    /// Главный выключатель жеста DoubleShift (K15, `hotkeys.
+    /// convert_last_word = "DoubleShift"`). При `false` демон вообще не
+    /// трекает тапы Shift: стейт-машина DoubleShift не кормится, одиночный
+    /// тап (`features.singleshift`) не запускается — Shift остаётся
+    /// обычным модификатором (комбо вида Alt+Shift обслуживает система).
+    /// Default on.
+    pub double_shift_enabled: bool,
 }
 
 impl Default for FeaturesConfig {
@@ -780,6 +827,8 @@ impl Default for FeaturesConfig {
             singleshift: false,
             singleshift_window_ms: 350,
             switch_to_en_on_focus: false,
+            doubleshift_selection: true,
+            double_shift_enabled: true,
         }
     }
 }
@@ -912,17 +961,62 @@ where
     serde_json::from_str(&raw).with_context(|| format!("failed to parse json {}", path.display()))
 }
 
+/// Атомарная запись файла (паттерн `CrashRecoveryManager::save_state`,
+/// myswitcher-daemon/src/crash_recovery.rs:146-167): payload пишется во
+/// временный файл в каталоге цели, fsync, затем rename поверх цели.
+/// Читатель видит либо старый, либо полностью новый файл; обрыв процесса
+/// не оставляет обрезанного конфига, а максимум — файл-сироту `.*.tmp-*`.
+///
+/// rename атомарен только в пределах одной файловой системы, поэтому
+/// временный файл обязан лежать в том же каталоге, что и цель.
+pub fn write_atomic(path: &Path, payload: &str) -> Result<()> {
+    let write_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(write_dir)
+        .with_context(|| format!("failed to create {}", write_dir.display()))?;
+
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let temp_path = write_dir.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        unix_time_nanos()
+    ));
+
+    {
+        let mut file = fs::File::create(&temp_path)
+            .with_context(|| format!("failed to create temp file {}", temp_path.display()))?;
+        file.write_all(payload.as_bytes())
+            .with_context(|| format!("failed to write temp file {}", temp_path.display()))?;
+        file.flush().context("failed to flush temp file")?;
+        file.sync_all()
+            .context("failed to sync temp file to disk")?;
+    }
+
+    fs::rename(&temp_path, path).with_context(|| {
+        format!(
+            "failed to rename {} -> {}",
+            temp_path.display(),
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn unix_time_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
+}
+
 pub fn save_json<T>(path: &Path, value: &T) -> Result<()>
 where
     T: Serialize,
 {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-
     let payload = serde_json::to_string_pretty(value).context("failed to serialize json")?;
-    fs::write(path, payload).with_context(|| format!("failed to write {}", path.display()))
+    write_atomic(path, &payload)
 }
 
 pub fn load_learning(path: &Path) -> Result<LearningStore> {
@@ -938,6 +1032,121 @@ mod tests {
     use super::{AppConfig, DictionaryConfig};
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    // --- Атомарный save (temp + fsync + rename) -----------------------------
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "myswitcher-config-{}-{}-{label}",
+            std::process::id(),
+            super::unix_time_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn assert_no_leftover_files(dir: &Path, expected: &str) {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read_dir")
+            .map(|entry| entry.expect("dir entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![expected.to_string()],
+            "directory must contain only {expected} (temp files must be renamed away)"
+        );
+    }
+
+    #[test]
+    fn save_is_atomic_temp_then_rename() {
+        // Паттерн CrashRecoveryManager::save_state: цель обновляется rename'ом
+        // временного файла — в каталоге не остаётся ничего, кроме цели.
+        let dir = temp_dir("atomic-save");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "# stale\n").expect("pre-create target");
+
+        let mut config = AppConfig::default();
+        config.exceptions.words = vec!["git".to_string()];
+        config.save(&path).expect("save config");
+
+        let loaded = AppConfig::load_or_default(&path).expect("reload saved config");
+        assert_eq!(loaded.exceptions.words, vec!["git".to_string()]);
+        assert_no_leftover_files(&dir, "config.toml");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_creates_missing_parent_dirs_and_leaves_no_temp_files() {
+        let dir = temp_dir("atomic-save-nested");
+        let path = dir.join("a/b/config.toml");
+        AppConfig::default().save(&path).expect("save config");
+        assert!(path.exists());
+        assert_no_leftover_files(&dir.join("a/b"), "config.toml");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_json_is_atomic_and_round_trips() {
+        let dir = temp_dir("atomic-json");
+        let path = dir.join("learning.json");
+
+        let mut store = myswitcher_core::LearningStore::default();
+        store.observe("превет", "привет", myswitcher_core::Layout::Ru);
+        super::save_json(&path, &store).expect("save json");
+
+        let loaded: myswitcher_core::LearningStore =
+            super::load_json_or_default(&path).expect("load json");
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].corrected, "привет");
+        assert_no_leftover_files(&dir, "learning.json");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // --- Единый резолв флагов ------------------------------------------------
+
+    #[test]
+    fn effective_flags_resolve_engine_overrides() {
+        // engine.enable_*: Some(..) переопределяет general.enable_*; None —
+        // наследует. Остальные секции — прямой источник.
+        let mut config = AppConfig::default();
+        config.engine.enable_typo_fix = Some(false);
+        config.engine.enable_case_fix = Some(false);
+        config.engine.enable_yofication = Some(false);
+        config.engine.allow_manual_in_terminal = Some(false);
+        config.general.auto_switch = false;
+        config.features.singleshift = true;
+
+        let flags = config.effective_flags();
+        assert!(!flags.typo_fix);
+        assert!(!flags.case_fix);
+        assert!(!flags.yofication);
+        assert!(!flags.allow_manual_in_terminal);
+        assert!(!flags.auto_switch);
+        assert!(flags.singleshift);
+        assert!(flags.noise_gate);
+        assert!(flags.pair_dictionary);
+        assert!(!flags.pair_dictionary_strict);
+
+        let none = AppConfig::default().effective_flags();
+        assert!(none.typo_fix && none.case_fix && none.yofication);
+        assert!(none.allow_manual_in_terminal);
+    }
+
+    #[test]
+    fn engine_config_carries_learning_flag() {
+        // learning.enabled=false обязан доехать до движка: при off
+        // learning-компонента скоринга не применяется.
+        let mut config = AppConfig::default();
+        assert!(config.engine_config().learning_enabled);
+
+        config.learning.enabled = false;
+        assert!(!config.engine_config().learning_enabled);
+    }
+
 
     /// T5.2: листовые ключи TOML-таблицы в виде `section.sub.key`
     /// (рекурсивно; массивы скаляров — листья). Отдельно возвращаются ключи,
@@ -1077,6 +1286,20 @@ mod tests {
         let engine = parsed.engine_config();
         assert!(engine.pair_dictionary.enabled);
         assert!(engine.pair_dictionary.strict);
+    }
+
+    #[test]
+    fn engine_auto_requires_dict_output_defaults_true_and_reaches_engine() {
+        // Секция отсутствует в TOML — K14: гейт словарного output включён.
+        let parsed: AppConfig = toml::from_str("").expect("empty config must parse");
+        assert!(parsed.engine.auto_requires_dict_output);
+        assert!(parsed.engine_config().auto_requires_dict_output);
+
+        let off: AppConfig =
+            toml::from_str("[engine]\nauto_requires_dict_output = false\n")
+                .expect("auto_requires_dict_output config must parse");
+        off.validate().expect("auto_requires_dict_output config must validate");
+        assert!(!off.engine_config().auto_requires_dict_output);
     }
 
     #[test]
@@ -1510,11 +1733,12 @@ dict_path = "/opt/dicts"
     }
 
     #[test]
-    fn notifications_default_is_enabled_with_4000_ms_timeout() {
-        // Секция [notifications] отсутствует в TOML — T3.1: включено, 4000 мс
+    fn notifications_default_is_disabled_with_4000_ms_timeout() {
+        // Секция [notifications] отсутствует в TOML — K4: выключено по
+        // умолчанию (попап сопровождает только ручные конвертации), 4000 мс
         // (паритет Caramba SwitchingNotification).
         let parsed: AppConfig = toml::from_str("").expect("empty config must parse");
-        assert!(parsed.notifications.enabled);
+        assert!(!parsed.notifications.enabled);
         assert_eq!(parsed.notifications.timeout_ms, 4000);
     }
 
@@ -1581,6 +1805,50 @@ dict_path = "/opt/dicts"
                 .expect("features config must parse");
         assert!(on.features.switch_to_en_on_focus);
         on.validate().expect("features config must validate");
+    }
+
+    #[test]
+    fn features_doubleshift_selection_defaults_to_on() {
+        // Секция [features] отсутствует в TOML — K10: DoubleShift над
+        // выделением конвертирует выделение (паритет Caramba), флаг включён.
+        let parsed: AppConfig = toml::from_str("").expect("empty config must parse");
+        assert!(parsed.features.doubleshift_selection);
+
+        let on: AppConfig =
+            toml::from_str("[features]\ndoubleshift_selection = true\n")
+                .expect("features config must parse");
+        assert!(on.features.doubleshift_selection);
+        on.validate().expect("features config must validate");
+
+        // Выключенный флаг возвращает жесту классическое поведение: всегда
+        // конвертация последнего слова.
+        let off: AppConfig =
+            toml::from_str("[features]\ndoubleshift_selection = false\n")
+                .expect("features config must parse");
+        assert!(!off.features.doubleshift_selection);
+        off.validate().expect("features config must validate");
+    }
+
+    #[test]
+    fn features_double_shift_enabled_defaults_to_on() {
+        // Секция [features] отсутствует в TOML — K15: жест DoubleShift
+        // включён, тапы Shift обслуживаются стейт-машиной.
+        let parsed: AppConfig = toml::from_str("").expect("empty config must parse");
+        assert!(parsed.features.double_shift_enabled);
+
+        let on: AppConfig =
+            toml::from_str("[features]\ndouble_shift_enabled = true\n")
+                .expect("features config must parse");
+        assert!(on.features.double_shift_enabled);
+        on.validate().expect("features config must validate");
+
+        // Выключенный флаг (K15): жест не трекается вовсе, Shift — обычный
+        // модификатор.
+        let off: AppConfig =
+            toml::from_str("[features]\ndouble_shift_enabled = false\n")
+                .expect("features config must parse");
+        assert!(!off.features.double_shift_enabled);
+        off.validate().expect("features config must validate");
     }
 
     #[test]

@@ -36,16 +36,6 @@ impl UserRuleTarget {
             Self::En => "en",
         }
     }
-
-    /// Разбор пользовательской строки (`ru`/`en`/`ru_RU`/`en_US`, регистр
-    /// свободный) — для CLI и GUI.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "ru" | "ru_ru" | "russian" => Some(Self::Ru),
-            "en" | "en_us" | "english" => Some(Self::En),
-            _ => None,
-        }
-    }
 }
 
 /// Одно правило пользователя: слово-триггер и раскладка-цель.
@@ -187,13 +177,11 @@ mod tests {
     }
 
     #[test]
-    fn target_parses_layout_strings() {
-        assert_eq!(UserRuleTarget::parse("ru"), Some(UserRuleTarget::Ru));
-        assert_eq!(UserRuleTarget::parse(" EN_US "), Some(UserRuleTarget::En));
-        assert_eq!(UserRuleTarget::parse("de"), None);
+    fn target_layout_and_as_str_match_engine_contract() {
         assert_eq!(UserRuleTarget::Ru.layout(), crate::models::Layout::Ru);
         assert_eq!(UserRuleTarget::En.layout(), crate::models::Layout::EnUs);
         assert_eq!(UserRuleTarget::Ru.as_str(), "ru");
+        assert_eq!(UserRuleTarget::En.as_str(), "en");
     }
 
     #[test]

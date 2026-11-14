@@ -36,14 +36,118 @@ fn may_spawn_daemon(spawn_flag: bool, daemon_alive: bool) -> bool {
     !daemon_alive && !spawn_flag
 }
 
+/// Linux: jiffies в секунду (USER_HZ), константа ядра.
+const CLOCK_TICKS_PER_SECOND: u64 = 100;
+
+/// starttime процесса (поле 22 /proc/<pid>/stat) в jiffies от загрузки:
+/// парсим всё после закрывающей скобки comm (она может содержать пробелы),
+/// starttime — 20-е поле от state.
+fn parse_stat_starttime(stat: &str) -> Option<u64> {
+    let tail = stat.rsplit_once(')')?.1.split_whitespace().collect::<Vec<_>>();
+    tail.get(19)?.parse().ok()
+}
+
+/// btime (секунды эпохи загрузки) из /proc/stat.
+fn parse_btime(proc_stat: &str) -> Option<u64> {
+    proc_stat.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        (parts.next()? == "btime").then(|| parts.next()?.parse().ok())?
+    })
+}
+
+/// Секунды эпохи: время старта процесса `pid` (None — процесс исчез или
+/// procfs недоступен).
+fn process_start_epoch(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let ticks = parse_stat_starttime(&stat)?;
+    let proc_stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let btime = parse_btime(&proc_stat)?;
+    Some(btime + ticks / CLOCK_TICKS_PER_SECOND)
+}
+
+/// Работающие процессы демона: (pid, путь exe). Суффикс « (deleted)» после
+/// перезаписи бинаря не мешает — metadata берём по пути (новый файл), что и
+/// даёт признак устаревания.
+fn find_running_daemon_pids() -> Vec<(u32, PathBuf)> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Ok(pid) = name.to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+            continue;
+        };
+        if exe.file_name().and_then(|n| n.to_str()) == Some("myswitcherd") {
+            found.push((pid, exe));
+        }
+    }
+    found
+}
+
+/// Запущенный демон устарел: mtime его бинаря новее времени старта процесса
+/// (бинарь пересобран, а процесс живёт со старым кодом в памяти).
+/// `None` — демона нет или procfs/метаданные недоступны.
+fn running_daemon_is_stale() -> Option<bool> {
+    let pids = find_running_daemon_pids();
+    if pids.is_empty() {
+        return None;
+    }
+    let mut any_stale = false;
+    for (pid, exe) in pids {
+        let start = process_start_epoch(pid)?;
+        let mtime = std::fs::metadata(exe).ok()?.modified().ok()?;
+        let mtime_secs = mtime
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        if daemon_binary_is_stale(mtime_secs, start) {
+            any_stale = true;
+        }
+    }
+    Some(any_stale)
+}
+
+/// Признак устаревания: бинарь пересобран позже старта процесса.
+fn daemon_binary_is_stale(binary_mtime_epoch_secs: u64, process_start_epoch_secs: u64) -> bool {
+    binary_mtime_epoch_secs > process_start_epoch_secs
+}
+
+/// W2 (audit): минимальный интервал между локальными probe_platform.
+/// Сам probe процессы не спавнит (скан PATH + открытие /dev-узлов), но
+/// выполняет файловый I/O; при живом демоне свежая диагностика и так
+/// приходит раз в секунду по IPC.
+const LOCAL_PLATFORM_CACHE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// W2 (audit): считать ли кеш локальной диагностики платформы свежим.
+/// `None` (ещё не считали) — не свежий; иначе свеж, пока не истёк
+/// LOCAL_PLATFORM_CACHE с последнего проба.
+fn local_probe_cache_fresh(
+    last_refreshed: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    last_refreshed.is_some_and(|t| now.duration_since(t) < LOCAL_PLATFORM_CACHE)
+}
+
 /// Иконка круглой кнопки главного окна. Все иконки рисуются painter'ом:
 /// unicode-глифы (✓ ⬆ 👾), отсутствующие в дефолтном шрифте egui,
 /// рендерились «tofu»-квадратами (сеанс 2026-11-06).
 enum CircleIcon {
     /// «Ā» — фирменный знак автопереключения (A + макрон-черта).
     Auto,
+    /// «T» — автокоррект (K9); выключенное состояние дублируется
+    /// зачёркивающей линией поверх буквы.
+    TypoFix,
     /// Стрелка вверх — Single Shift.
     SingleShift,
+    /// Двойной шеврон вверх («⏫» линиями) — Double Shift (K15): два
+    /// шеврона друг над другом, в пару одиночной стрелке Single Shift.
+    DoubleShift,
+    /// «|A|» — выделение по Shift (K10): две скобки-линии вокруг «A».
+    Selection,
     /// «i» — информация/настройки.
     Info,
 }
@@ -79,16 +183,54 @@ fn circle_button(
         CircleIcon::Auto => {
             // «A» + макрон-линия сверху (глиф «Ā» может отсутствовать в шрифте).
             ui.painter().text(
-                egui::pos2(c.x, c.y + radius * 0.14),
+                egui::pos2(c.x, c.y + radius * 0.18),
                 egui::Align2::CENTER_CENTER,
                 "A",
+                egui::FontId::proportional(radius * 0.8),
+                stroke_color,
+            );
+            // Короткий макрон строго над «A»: широкий бар читался как «T̄»
+            // (сеанс 2026-11-14).
+            let bar_w = radius * 0.3;
+            let bar_y = c.y - radius * 0.38;
+            ui.painter()
+                .line_segment([egui::pos2(c.x - bar_w, bar_y), egui::pos2(c.x + bar_w, bar_y)], stroke);
+        }
+        CircleIcon::TypoFix => {
+            // «T» painter-текстом (ASCII — без риска tofu); выключенное
+            // состояние дополнительно подчёркнуто зачёркивающей линией.
+            ui.painter().text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "T",
                 egui::FontId::proportional(radius * 0.95),
                 stroke_color,
             );
-            let bar_w = radius * 0.5;
-            let bar_y = c.y - radius * 0.42;
-            ui.painter()
-                .line_segment([egui::pos2(c.x - bar_w, bar_y), egui::pos2(c.x + bar_w, bar_y)], stroke);
+            if !active {
+                let half = radius * 0.34;
+                ui.painter()
+                    .line_segment([egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)], stroke);
+            }
+        }
+        CircleIcon::Selection => {
+            // Две скобки-линии вокруг «A»: «|A|» — выделение.
+            let x = radius * 0.45;
+            let half = radius * 0.34;
+            ui.painter().line_segment(
+                [egui::pos2(c.x - x, c.y - half), egui::pos2(c.x - x, c.y + half)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [egui::pos2(c.x + x, c.y - half), egui::pos2(c.x + x, c.y + half)],
+                stroke,
+            );
+            ui.painter().text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "A",
+                egui::FontId::proportional(radius * 0.62),
+                stroke_color,
+            );
         }
         CircleIcon::SingleShift => {
             let tip = egui::pos2(c.x, c.y - radius * 0.45);
@@ -99,6 +241,21 @@ fn circle_button(
                 .line_segment([egui::pos2(c.x - half, c.y - radius * 0.08), tip], stroke);
             ui.painter()
                 .line_segment([egui::pos2(c.x + half, c.y - radius * 0.08), tip], stroke);
+        }
+        CircleIcon::DoubleShift => {
+            // Два шеврона вверх («⏫» линиями, без unicode): тот же мотив,
+            // что у одиночной стрелки Single Shift, но вдвое — «двойной».
+            let half = radius * 0.28;
+            for (tip_y, wing_y) in [
+                (c.y - radius * 0.40, c.y - radius * 0.10),
+                (c.y + radius * 0.08, c.y + radius * 0.38),
+            ] {
+                let tip = egui::pos2(c.x, tip_y);
+                ui.painter()
+                    .line_segment([egui::pos2(c.x - half, wing_y), tip], stroke);
+                ui.painter()
+                    .line_segment([egui::pos2(c.x + half, wing_y), tip], stroke);
+            }
         }
         CircleIcon::Info => {
             ui.painter().text(
@@ -118,6 +275,20 @@ fn legend_row(ui: &mut egui::Ui, palette: Palette, key: &str, rest: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(key).size(15.0).strong().color(palette.ink));
         ui.label(RichText::new(rest).size(15.0).color(palette.ink));
+    });
+}
+
+/// Ширина ячейки сетки кругов главного окна.
+fn slot_width() -> f32 {
+    112.0
+}
+
+/// Ячейка сетки кругов: колонка фиксированной минимальной ширины с
+/// центрированным содержимым (круг + подпись).
+fn grid_circle(ui: &mut egui::Ui, width: f32, body: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(|ui| {
+        ui.set_min_width(width);
+        ui.vertical_centered(|ui| body(ui));
     });
 }
 
@@ -170,9 +341,21 @@ pub struct MySwitcherGui {
     config_path: PathBuf,
     socket_path: PathBuf,
     config: AppConfig,
+    /// Гонка конфига C2: снимок после последней загрузки/сохранения GUI —
+    /// база для merge при записи (`save_config_merged`): на диск переносятся
+    /// только поля, изменённые GUI относительно этого снимка, чужие правки
+    /// (демон/хоткей/ручные) не затираются.
+    config_snapshot: AppConfig,
     gui_mode: GuiMode,
     daemon_status: Option<DaemonStatus>,
     local_platform: PlatformDiagnostics,
+    /// W2 (audit): когда последний раз считался локальный probe_platform.
+    /// При простое GUI платформу не пересчитывает — при живом демоне
+    /// PlatformDiagnostics приходит раз в секунду по IPC
+    /// (DaemonStatus.platform, ipc/lib.rs) и зеркалируется в local_platform;
+    /// локальный probe — только по явному действию на Setup и не чаще
+    /// LOCAL_PLATFORM_CACHE.
+    local_platform_refreshed: Option<std::time::Instant>,
     stats_snapshot: Option<StatsSnapshot>,
     message: String,
     message_type: MessageType,
@@ -215,6 +398,10 @@ impl MySwitcherGui {
             .socket_path
             .clone()
             .unwrap_or_else(|| paths.socket_path.clone());
+        // W2 (audit): единственный локальный probe_platform за bootstrap.
+        // Раньше он дублировался ещё дважды (повторно после init tray и внутри
+        // refresh_setup_state); теперь кеш помечается свежим, и
+        // refresh_setup_state переиспользует этот снимок.
         let local_platform = probe_platform(config.backend.mode, Some(&config.backend));
 
         let mut gui = Self {
@@ -222,10 +409,12 @@ impl MySwitcherGui {
             paths: paths.clone(),
             config_path,
             socket_path,
-            config,
+            config: config.clone(),
+            config_snapshot: config,
             gui_mode: GuiMode::About,
             daemon_status: None,
             local_platform,
+            local_platform_refreshed: Some(std::time::Instant::now()),
             stats_snapshot: None,
             message: String::new(),
             message_type: MessageType::Info,
@@ -251,8 +440,7 @@ impl MySwitcherGui {
             gui.tray_menu = Some(handles);
         }
 
-        // Проверка статуса при запуске
-        gui.local_platform = probe_platform(gui.config.backend.mode, Some(&gui.config.backend));
+        // Проверка статуса при запуске (probe переиспользуется из кеша выше)
         gui.refresh_setup_state();
         let _ = gui.refresh_status();
         let _ = gui.refresh_stats();
@@ -260,6 +448,27 @@ impl MySwitcherGui {
         // Если демон не отвечает — запустить его автоматически. T4.3:
         // при живом демоне GUI просто подключается (выше), а single-instance
         // флаг не даёт процессу плодить подпроцессы демона.
+        // Сеанс 2026-11-14: живой демон мог быть запущен из устаревшего бинаря
+        // (пересборка не перезапускает процесс) — тест шёл со старой логикой.
+        // Бинарь новее процесса ⇒ graceful-перезапуск (Shutdown → старт заново).
+        if gui.daemon_status.is_some() && running_daemon_is_stale() == Some(true) {
+            gui.message = "Daemon binary was rebuilt — restarting daemon.".to_string();
+            gui.message_type = MessageType::Info;
+            if let Err(error) = gui
+                .runtime
+                .block_on(request(&gui.socket_path, &ClientRequest::Shutdown))
+            {
+                eprintln!("stale-daemon shutdown request failed: {error:#}");
+            }
+            // Ждём завершения (сокет удаляется при graceful-shutdown) до 3 с.
+            for _ in 0..30 {
+                if !gui.socket_path.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            GUI_SPAWNED_DAEMON.store(false, Ordering::SeqCst);
+        }
         if may_spawn_daemon(
             GUI_SPAWNED_DAEMON.load(Ordering::SeqCst),
             gui.daemon_status.is_some(),
@@ -294,9 +503,24 @@ impl MySwitcherGui {
     }
 
     fn refresh_setup_state(&mut self) {
-        self.local_platform = probe_platform(self.config.backend.mode, Some(&self.config.backend));
+        self.probe_local_platform(false);
         self.refresh_udev_status();
         self.refresh_service_status();
+    }
+
+    /// W2 (audit): локальный probe_platform — только по явному действию на
+    /// Setup-странице (обновить диагностику, завершение установки) и не чаще
+    /// LOCAL_PLATFORM_CACHE: проверка читает /dev/input, /dev/uinput и сканирует
+    /// PATH. `force=true` — после установки, меняющей доступ (udev/clipboard):
+    /// нужен пост-установочный снимок, минуя интервал кеша.
+    fn probe_local_platform(&mut self, force: bool) {
+        if !force
+            && local_probe_cache_fresh(self.local_platform_refreshed, std::time::Instant::now())
+        {
+            return;
+        }
+        self.local_platform = probe_platform(self.config.backend.mode, Some(&self.config.backend));
+        self.local_platform_refreshed = Some(std::time::Instant::now());
     }
 
     /// Обновление статуса udev rules
@@ -468,6 +692,9 @@ impl MySwitcherGui {
         })();
 
         self.install_in_progress.0.store(false, Ordering::SeqCst);
+        // W2 (audit): установка меняет доступ (udev/clipboard) — нужен
+        // пост-установочный снимок диагностики, минуя интервал кеша.
+        self.probe_local_platform(true);
         self.refresh_setup_state();
 
         result
@@ -542,7 +769,9 @@ impl MySwitcherGui {
 
     fn ensure_full_access_backend_config(&mut self) -> Result<()> {
         if normalize_full_access_backend(&mut self.config) {
-            self.config.save(&self.config_path)?;
+            // Merge-save: backend-поля GUI переносятся поверх свежего диска,
+            // чужие правки других секций не затираются (гонка C2).
+            self.save_config_merged()?;
             let _ = self
                 .runtime
                 .block_on(request(&self.socket_path, &ClientRequest::ReloadConfig));
@@ -557,7 +786,8 @@ impl MySwitcherGui {
 
         if self.config.general.auto_switch {
             self.config.general.auto_switch = false;
-            if let Err(error) = self.config.save(&self.config_path) {
+            // Merge-save: переносим только изменённое GUI (гонка C2).
+            if let Err(error) = self.save_config_merged() {
                 self.message = loc_owned(
                     lang,
                     format!("Failed to save disabled state: {error:#}"),
@@ -571,7 +801,7 @@ impl MySwitcherGui {
                 .block_on(request(&self.socket_path, &ClientRequest::ReloadConfig));
         }
 
-        if let Err(error) = stop_and_disable_service(true) {
+        if let Err(error) = stop_and_disable_service() {
             warnings.push(error.to_string());
         }
         let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
@@ -607,7 +837,7 @@ impl MySwitcherGui {
         let lang = self.config.gui.language;
         let mut warnings = Vec::new();
 
-        if let Err(error) = stop_and_disable_service(true) {
+        if let Err(error) = stop_and_disable_service() {
             warnings.push(error.to_string());
         }
         let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
@@ -635,7 +865,9 @@ impl MySwitcherGui {
         self.daemon_status = None;
         self.stats_snapshot = None;
         self.config = AppConfig::default();
-        self.local_platform = probe_platform(self.config.backend.mode, Some(&self.config.backend));
+        self.config_snapshot = self.config.clone();
+        // W2 (audit): конфиг сброшен — диагностика нужна свежая (force).
+        self.probe_local_platform(true);
 
         if warnings.is_empty() {
             self.message = loc(
@@ -661,20 +893,17 @@ impl MySwitcherGui {
         }
     }
 
-    /// Переключение режима GUI
-    fn toggle_mode(&mut self, ctx: &egui::Context) {
+    /// Переключение режима GUI. Размер окна не навязывается (K13): пользователь
+    /// сам ресайзит окно; контент режимов адаптируется (ScrollArea в Settings).
+    fn toggle_mode(&mut self, _ctx: &egui::Context) {
         self.gui_mode = match self.gui_mode {
             GuiMode::About => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(980.0, 860.0)));
                 // T3.2: список правил пользователя тянем при входе в настройки.
                 self.user_rules = None;
                 let _ = self.refresh_user_rules();
                 GuiMode::Settings
             }
-            GuiMode::Settings => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(520.0, 680.0)));
-                GuiMode::About
-            }
+            GuiMode::Settings => GuiMode::About,
         };
     }
 
@@ -748,7 +977,8 @@ impl MySwitcherGui {
         }
 
         self.config.gui.language = language;
-        match self.config.save(&self.config_path) {
+        // Merge-save: переносим только изменённое GUI (гонка C2).
+        match self.save_config_merged() {
             Ok(()) => {
                 self.message = loc_owned(
                     language,
@@ -768,15 +998,79 @@ impl MySwitcherGui {
         }
     }
 
+    /// Локальное сохранение без затирания чужих правок (гонка конфига C2,
+    /// аудит 2026-11-13): перед записью config.toml перечитывается с диска,
+    /// и на него накладываются только поля, изменённые GUI относительно
+    /// снимка (`config_snapshot`) — см. `settings::merge_saved_config`.
+    /// При ошибке перечитывания (повреждённый TOML) файл не перезаписывается.
+    fn save_config_merged(&mut self) -> Result<()> {
+        let disk = AppConfig::load_or_default(&self.config_path).with_context(|| {
+            format!(
+                "failed to re-read config {} before saving",
+                self.config_path.display()
+            )
+        })?;
+        let merged = settings::merge_saved_config(&self.config_snapshot, &self.config, &disk);
+        merged.save(&self.config_path)?;
+        // После записи снимок = содержимое файла; зеркало конфига тоже
+        // обновляется — GUI видит чужие правки нетрекаемых полей.
+        self.config = merged.clone();
+        self.config_snapshot = merged;
+        Ok(())
+    }
+
     fn save_config_and_reload(&mut self, success_en: &str, success_ru: &str) {
+        let saved = self.save_config_merged();
+        // Язык берём после записи: merge может принять свежее дисковое
+        // значение gui.language, если GUI его сам не менял.
         let lang = self.config.gui.language;
-        match self.config.save(&self.config_path) {
+        match saved {
             Ok(()) => {
-                let _ = self
-                    .runtime
-                    .block_on(request(&self.socket_path, &ClientRequest::ReloadConfig));
-                self.message = loc(lang, success_en, success_ru).to_string();
-                self.message_type = MessageType::Success;
+                // Ответ ReloadConfig матчим: «Настройки сохранены» при
+                // отвергнутом демоном конфиге — ложь (аудит C2/сообщение).
+                match self.runtime.block_on(request(
+                    &self.socket_path,
+                    &ClientRequest::ReloadConfig,
+                )) {
+                    Ok(DaemonResponse::Ack { .. }) => {
+                        self.message = loc(lang, success_en, success_ru).to_string();
+                        self.message_type = MessageType::Success;
+                    }
+                    Ok(DaemonResponse::Error { message }) => {
+                        self.message = loc_owned(
+                            lang,
+                            format!(
+                                "Settings saved, but the daemon rejected the reload: {message}"
+                            ),
+                            format!(
+                                "Настройки сохранены, но демон отклонил перезагрузку: {message}"
+                            ),
+                        );
+                        self.message_type = MessageType::Error;
+                    }
+                    Ok(_) => {
+                        self.message = loc_owned(
+                            lang,
+                            "Settings saved, but the daemon returned an unexpected response to reload."
+                                .to_string(),
+                            "Настройки сохранены, но демон вернул неожиданный ответ на перезагрузку."
+                                .to_string(),
+                        );
+                        self.message_type = MessageType::Error;
+                    }
+                    Err(error) => {
+                        self.message = loc_owned(
+                            lang,
+                            format!(
+                                "Settings saved, but the daemon is not running to apply them: {error:#}"
+                            ),
+                            format!(
+                                "Настройки сохранены, но демон не запущен и не применил их: {error:#}"
+                            ),
+                        );
+                        self.message_type = MessageType::Error;
+                    }
+                }
             }
             Err(error) => {
                 self.message = loc_owned(
@@ -798,7 +1092,8 @@ impl MySwitcherGui {
         }
 
         self.config.gui.theme = selected;
-        match self.config.save(&self.config_path) {
+        // Merge-save: переносим только изменённое GUI (гонка C2).
+        match self.save_config_merged() {
             Ok(()) => {
                 self.message = loc_owned(
                     self.config.gui.language,
@@ -818,17 +1113,33 @@ impl MySwitcherGui {
         }
     }
 
-
-
-    /// Обновление статуса демона
+    /// Обновление статуса демона. W2 (audit): локальный probe_platform отсюда
+    /// убран — раньше он выполнялся на каждый секундный тик. При живом демоне
+    /// PlatformDiagnostics уже приходит в ответе (DaemonStatus.platform,
+    /// ipc/lib.rs:80; демон пробит платформу в status() — daemon/app.rs) и
+    /// зеркалируется в local_platform. Пока демона нет, остаётся последний
+    /// кеш (probe_local_platform по явному действию на Setup).
     fn refresh_status(&mut self) -> Result<()> {
-        self.local_platform = probe_platform(self.config.backend.mode, Some(&self.config.backend));
         let response = self
             .runtime
             .block_on(request(&self.socket_path, &ClientRequest::Status))?;
 
         if let DaemonResponse::Status(status) = &response {
+            // Демон — источник истины для auto_switch (гонка C2): хоткей,
+            // CLI или tray другого процесса меняют флаг в работающем демоне;
+            // GUI-зеркало синхронизируется при каждом опросе, чтобы
+            // IPC-запросы (SetAutoSwitch из tray/About) строились от
+            // актуального состояния. Снимок не трогаем: дисковое значение
+            // демона merge-save возьмёт сам, пока GUI поле не менял.
+            self.config.general.auto_switch = status.auto_switch;
             self.daemon_status = Some(status.clone());
+            // W2 (audit): диагностика демона (тот же хост и пользователь,
+            // пробится им при ответе) заменяет локальный снимок — GUI в
+            // простое не трогает /dev и PATH вовсе. Кеш помечаем свежим,
+            // чтобы явный локальный проб в ближайшие секунды не дублировал
+            // только что полученные данные.
+            self.local_platform = status.platform.clone();
+            self.local_platform_refreshed = Some(std::time::Instant::now());
         }
         Ok(())
     }
@@ -1030,8 +1341,10 @@ impl MySwitcherGui {
             });
     }
 
-    /// Рендеринг about-окна в стиле Caramba Classic: три круглые кнопки,
-    /// легенда хоткеев с чекбоксом автопереключения, статус демона.
+    /// Рендеринг about-окна в стиле Caramba Classic: шесть круглых кнопок
+    /// (автопереключение, Single Shift, Double Shift, автокоррект,
+    /// выделение, настройки) двумя рядами 3+3, легенда хоткеев с
+    /// чекбоксом автопереключения, статус демона.
     /// Все иконки рисуются painter'ом — unicode-глифы (✓ ⬆ 👾 🟢), которых
     /// нет в дефолтном шрифте egui, рендерились «tofu»-квадратами.
     fn render_about_mode(&mut self, ui: &mut egui::Ui, palette: Palette) {
@@ -1039,20 +1352,16 @@ impl MySwitcherGui {
         ui.vertical_centered(|ui| {
             ui.add_space(30.0);
 
-            // Три круглые кнопки в ряд (как в Caramba Classic): настоящие
-            // кликабельные кнопки, состояние — цветом обводки.
-            ui.horizontal(|ui| {
-                let slot = 130.0_f32;
-                let available = ui.available_width();
-                let spacing = ((available - 3.0 * slot) / 4.0).max(8.0);
-
-                ui.add_space(spacing);
-
-                // Автопереключение — тумблер auto_switch (тот же IPC-путь,
-                // что и tray-меню: демон сам сохраняет конфиг).
-                ui.vertical(|ui| {
-                    ui.set_min_width(slot);
-                    ui.vertical_centered(|ui| {
+            // Шесть круглых кнопок (K9+K10+K15) сеткой 3+3 через egui::Grid:
+            // стабильная сетка при любом ресайзе окна (хеш горизонтальных
+            // рядов с расчётными отступами разъезжался при ручном ресайзе,
+            // сеанс 2026-11-14 — круги «терялись» за пределами видимости).
+            egui::Grid::new("about_circles")
+                .num_columns(3)
+                .spacing([24.0, 14.0])
+                .show(ui, |ui| {
+                    // Ряд 1: Автопереключение, Single Shift, Double Shift.
+                    grid_circle(ui, slot_width(), |ui| {
                         let auto_on = self.config.general.auto_switch;
                         if circle_button(ui, 34.0, CircleIcon::Auto, auto_on, palette).clicked() {
                             self.handle_tray_event(ui.ctx(), Some(TrayAction::ToggleAutoSwitch));
@@ -1064,15 +1373,7 @@ impl MySwitcherGui {
                                 .color(if auto_on { palette.ink } else { palette.muted }),
                         );
                     });
-                });
-
-                ui.add_space(spacing);
-
-                // Single Shift — тумблер features.singleshift (правка конфига
-                // + ReloadConfig, как тумблеры звука/уведомлений в tray).
-                ui.vertical(|ui| {
-                    ui.set_min_width(slot);
-                    ui.vertical_centered(|ui| {
+                    grid_circle(ui, slot_width(), |ui| {
                         let single_on = self.config.features.singleshift;
                         if circle_button(ui, 34.0, CircleIcon::SingleShift, single_on, palette)
                             .clicked()
@@ -1090,14 +1391,64 @@ impl MySwitcherGui {
                                 .color(if single_on { palette.ink } else { palette.muted }),
                         );
                     });
-                });
+                    grid_circle(ui, slot_width(), |ui| {
+                        let double_on = settings::AboutToggle::DoubleShift.get(&self.config);
+                        if circle_button(ui, 34.0, CircleIcon::DoubleShift, double_on, palette)
+                            .clicked()
+                        {
+                            settings::AboutToggle::DoubleShift.set(&mut self.config, !double_on);
+                            self.save_config_and_reload(
+                                "Double Shift setting saved.",
+                                "Настройка Double Shift сохранена.",
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Double Shift")
+                                .size(13.0)
+                                .color(if double_on { palette.ink } else { palette.muted }),
+                        );
+                    });
+                    ui.end_row();
 
-                ui.add_space(spacing);
-
-                // Настройки — переход в расширенный режим.
-                ui.vertical(|ui| {
-                    ui.set_min_width(slot);
-                    ui.vertical_centered(|ui| {
+                    // Ряд 2: Автокоррект (T9), Выделение по Shift, Настройки.
+                    grid_circle(ui, slot_width(), |ui| {
+                        let typo_on = settings::AboutToggle::Autocorrect.get(&self.config);
+                        if circle_button(ui, 34.0, CircleIcon::TypoFix, typo_on, palette).clicked() {
+                            settings::AboutToggle::Autocorrect.set(&mut self.config, !typo_on);
+                            self.save_config_and_reload(
+                                "Autocorrect setting saved.",
+                                "Настройка автокоррекции сохранена.",
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(loc(lang, "Autocorrect", "Автокоррект"))
+                                .size(13.0)
+                                .color(if typo_on { palette.ink } else { palette.muted }),
+                        );
+                    });
+                    grid_circle(ui, slot_width(), |ui| {
+                        let selection_on =
+                            settings::AboutToggle::DoubleshiftSelection.get(&self.config);
+                        if circle_button(ui, 34.0, CircleIcon::Selection, selection_on, palette)
+                            .clicked()
+                        {
+                            settings::AboutToggle::DoubleshiftSelection
+                                .set(&mut self.config, !selection_on);
+                            self.save_config_and_reload(
+                                "Shift selection setting saved.",
+                                "Настройка выделения сохранена.",
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(loc(lang, "Selection", "Выделение"))
+                                .size(13.0)
+                                .color(if selection_on { palette.ink } else { palette.muted }),
+                        );
+                    });
+                    grid_circle(ui, slot_width(), |ui| {
                         if circle_button(ui, 34.0, CircleIcon::Info, true, palette).clicked() {
                             self.toggle_mode(ui.ctx());
                         }
@@ -1108,8 +1459,8 @@ impl MySwitcherGui {
                                 .color(palette.ink),
                         );
                     });
+                    ui.end_row();
                 });
-            });
 
             ui.add_space(30.0);
 
@@ -1138,13 +1489,29 @@ impl MySwitcherGui {
                     loc(lang, " — change keyboard layout", " — поменять раскладку клавиатуры"),
                 );
                 ui.add_space(6.0);
-                // Чекбокс автопереключения (клик — тот же IPC-путь tray).
+                // Переключатель автопереключения (клик — тот же IPC-путь
+                // tray). egui::Checkbox на тёмной теме читался как «tofu»-
+                // квадрат (сеанс 2026-11-14) — рисуем painter-круг со статусом.
                 ui.horizontal(|ui| {
-                    let mut checked = self.config.general.auto_switch;
-                    if ui
-                        .add(egui::Checkbox::without_text(&mut checked))
-                        .changed()
-                    {
+                    let checked = self.config.general.auto_switch;
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(18.0, 18.0),
+                        egui::Sense::click(),
+                    );
+                    ui.painter().add(egui::epaint::CircleShape {
+                        center: rect.center(),
+                        radius: 8.0,
+                        fill: if checked { palette.green } else { palette.card },
+                        stroke: Stroke::new(
+                            2.0_f32,
+                            if checked { palette.green } else { palette.border },
+                        ),
+                    });
+                    if checked {
+                        ui.painter()
+                            .circle_filled(rect.center(), 3.0, palette.header_text);
+                    }
+                    if response.clicked() {
                         self.handle_tray_event(ui.ctx(), Some(TrayAction::ToggleAutoSwitch));
                     }
                     ui.label(
@@ -1579,6 +1946,10 @@ impl MySwitcherGui {
                         ))
                         .min_size(egui::vec2(190.0, 38.0));
                         if ui.add(refresh_btn).clicked() {
+                            // W2 (audit): явное действие пользователя —
+                            // локальный проб принудительно, минуя интервал
+                            // кеша; далее обновляются udev/service статусы.
+                            self.probe_local_platform(true);
                             self.refresh_setup_state();
                             let _ = self.refresh_status();
                         }
@@ -2253,33 +2624,79 @@ impl eframe::App for MySwitcherGui {
 
 impl MySwitcherGui {
     /// T3.4: обработка действия из tray-меню. Транспорты: авто — IPC
-    /// SetAutoSwitch (демон сам сохраняет config.toml), звук/уведомления —
-    /// правка конфига + ReloadConfig; Convert Selection — IPC.
+    /// SetAutoSwitch (демон сам сохраняет config.toml; локальная запись —
+    /// только при неудачном IPC, см. `tray_toggle_auto_switch`),
+    /// звук/уведомления — правка конфига + ReloadConfig; Convert Selection —
+    /// IPC.
     fn handle_tray_event(&mut self, ctx: &egui::Context, action: Option<TrayAction>) {
         if let Some(action) = action {
-            // IPC-транспорт: запрос строится от состояния ДО инверсии зеркала.
-            if let Some(ipc) = action.ipc_request(&self.config) {
-                let _ = self.runtime.block_on(request(&self.socket_path, &ipc));
-            }
             match action {
-                TrayAction::ToggleAutoSwitch => {
-                    // Зеркало состояния для галочки tray-меню; при недоступном
-                    // демоне намерение хотя бы сохранится в конфиге.
-                    self.config.general.auto_switch = !self.config.general.auto_switch;
-                    let _ = self.config.save(&self.config_path);
-                }
+                TrayAction::ToggleAutoSwitch => self.tray_toggle_auto_switch(),
                 TrayAction::ToggleSounds | TrayAction::ToggleNotifications => {
-                    // Конфиг + ReloadConfig (демон применит новые флаги).
+                    // Конфиг + ReloadConfig (демон применит новые флаги);
+                    // ответ ReloadConfig матчится в save_config_and_reload.
                     tray::flip_tray_toggle(&mut self.config, action);
                     self.save_config_and_reload("Settings saved.", "Настройки сохранены.");
                 }
-                TrayAction::ConvertSelection => {}
+                TrayAction::ConvertSelection => {
+                    if let Some(ipc) = action.ipc_request(&self.config) {
+                        let _ = self.runtime.block_on(request(&self.socket_path, &ipc));
+                    }
+                }
                 TrayAction::OpenSettings => self.gui_mode = GuiMode::Settings,
                 TrayAction::OpenAbout => self.gui_mode = GuiMode::About,
                 TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
         self.sync_tray_checks();
+    }
+
+    /// Тумблер «Автопереключение» из tray/About (гонка конфига C2): демон —
+    /// источник истины и единственный писец config.toml, поэтому при живом
+    /// демоне переключение уходит ТОЛЬКО через IPC SetAutoSwitch — файл
+    /// локально не пишется. Локальный merge-save — только при неудачном IPC
+    /// (демон недоступен), чтобы намерение не потерялось.
+    fn tray_toggle_auto_switch(&mut self) {
+        let enabled = !self.config.general.auto_switch;
+        let response = self.runtime.block_on(request(
+            &self.socket_path,
+            &ClientRequest::SetAutoSwitch { enabled },
+        ));
+        match response {
+            // Демон применил флаг и сам сохранит config.toml: обновляем
+            // зеркало и снимок, локальной записи нет.
+            Ok(DaemonResponse::Ack { .. }) => {
+                self.config.general.auto_switch = enabled;
+                self.config_snapshot.general.auto_switch = enabled;
+            }
+            other => {
+                // IPC не удался: сохраняем намерение поверх свежепрочитанного
+                // файла; если демон жив, но ответил ошибкой — просим его
+                // перечитать файл, иначе показываем ошибку записи.
+                self.config.general.auto_switch = enabled;
+                match self.save_config_merged() {
+                    Ok(()) => {
+                        let _ = self.runtime.block_on(request(
+                            &self.socket_path,
+                            &ClientRequest::ReloadConfig,
+                        ));
+                        if let Ok(DaemonResponse::Error { message }) = other {
+                            self.message = message;
+                            self.message_type = MessageType::Error;
+                        }
+                    }
+                    Err(error) => {
+                        let lang = self.config.gui.language;
+                        self.message = loc_owned(
+                            lang,
+                            format!("Failed to save auto-switch state: {error:#}"),
+                            format!("Не удалось сохранить состояние автопереключения: {error:#}"),
+                        );
+                        self.message_type = MessageType::Error;
+                    }
+                }
+            }
+        }
     }
 
     /// T3.4: галочки tray-меню отражают актуальное состояние конфига.
@@ -2532,7 +2949,7 @@ fn is_missing_unit_error(message: &str) -> bool {
         || normalized.contains("not-found")
 }
 
-fn stop_and_disable_service(_best_effort: bool) -> Result<()> {
+fn stop_and_disable_service() -> Result<()> {
     let mut failures = Vec::new();
 
     if let Err(error) = systemctl_user_ignore_missing(&["disable", "--now", SERVICE_NAME]) {
@@ -2885,5 +3302,61 @@ mod tests {
         assert!(!may_spawn_daemon(true, true));
         // Демон мёртв, процесс ещё не порождал демона — можно стартовать.
         assert!(may_spawn_daemon(false, false));
+    }
+
+    /// Stale-guard (сеанс 2026-11-14): starttime парсится из /proc/stat
+    /// даже при comm с пробелами/скобками; btime — из строки /proc/stat;
+    /// «бинарь новее процесса» — признак устаревания.
+    #[test]
+    fn proc_stat_parsers_extract_starttime_and_btime() {
+        use super::{daemon_binary_is_stale, parse_btime, parse_stat_starttime};
+
+        // От state до starttime: поля 4..21 (18 штук), поле 22 = starttime.
+        // tail[0]=state, tail[19]=starttime.
+        let tail: Vec<String> = std::iter::once("S".to_string())
+            .chain((4..=21).map(|i| format!("f{i}")))
+            .collect();
+        let stat = format!("42 (myswitcherd) {} 7777777 999 42 rest", tail.join(" "));
+        assert_eq!(parse_stat_starttime(&stat), Some(7777777));
+        assert_eq!(parse_stat_starttime("garbage without tail"), None);
+
+        assert_eq!(parse_btime("btime 1731500000\nother 1\n"), Some(1731500000));
+        assert_eq!(parse_btime("cpu0 1 2\n"), None);
+
+        // mtime бинаря позже старта процесса → демон устарел.
+        let old_start = 1_731_500_000u64;
+        let rebuilt = old_start + 3600;
+        assert!(daemon_binary_is_stale(rebuilt, old_start));
+        assert!(!daemon_binary_is_stale(old_start, old_start));
+        assert!(!daemon_binary_is_stale(old_start - 100, old_start));
+    }
+
+    /// W2 (audit): кеш локальной диагностики платформы. Свежий снимок
+    /// (или диагностика, только что пришедшая по IPC) отменяет локальный
+    /// probe; истёкший/отсутствующий — проб выполняется.
+    #[test]
+    fn local_probe_cache_fresh_gates_by_interval() {
+        use super::{local_probe_cache_fresh, LOCAL_PLATFORM_CACHE};
+        use std::time::Duration;
+
+        let now = std::time::Instant::now();
+
+        // Кеша нет (первый запуск до bootstrap-проба) — нужно пробить.
+        assert!(!local_probe_cache_fresh(None, now));
+        // Только что пробили (или получили platform по IPC) — свежо.
+        assert!(local_probe_cache_fresh(Some(now), now));
+        // Чуть младше интервала — свежо, проб не нужен.
+        let almost = now
+            .checked_sub(LOCAL_PLATFORM_CACHE - Duration::from_millis(100))
+            .unwrap();
+        assert!(local_probe_cache_fresh(Some(almost), now));
+        // Интервал истёк — проб снова нужен.
+        let stale = now
+            .checked_sub(LOCAL_PLATFORM_CACHE + Duration::from_secs(1))
+            .unwrap();
+        assert!(!local_probe_cache_fresh(Some(stale), now));
+        // Ровно на границе интервала — уже не свежо (строгое <).
+        let boundary = now.checked_sub(LOCAL_PLATFORM_CACHE).unwrap();
+        assert!(!local_probe_cache_fresh(Some(boundary), now));
     }
 }

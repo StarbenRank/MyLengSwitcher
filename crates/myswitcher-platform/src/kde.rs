@@ -41,14 +41,36 @@ impl LayoutController for KdeLayoutController {
 
     fn current_layout(&self) -> Result<Layout> {
         let index = self.query_layout_index()?;
-        let layouts = self.query_layouts()?;
-        layouts
-            .get(index)
-            .cloned()
-            .ok_or_else(|| anyhow!("kde layout index {index} is out of bounds"))
+        match self.query_layouts()?.get(index).cloned() {
+            Some(layout) => Ok(layout),
+            None => {
+                // Индекс вышел за пределы кэшированного списка: набор
+                // раскладок в KDE изменился, кэш устарел — сбрасываем и
+                // пробуем один раз со свежим списком.
+                *self.layouts_cache.lock() = None;
+                let layouts = self.query_layouts()?;
+                layouts
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("kde layout index {index} is out of bounds"))
+            }
+        }
     }
 
     fn switch_to(&mut self, layout: Layout) -> Result<()> {
+        if let Err(error) = self.try_switch_to(layout) {
+            // Неудачная смена (раскладки нет в списке, отказ DBus, ошибка
+            // qdbus6/gdbus) может означать устаревший список раскладок —
+            // сбрасываем кэш, чтобы следующий вызов получил свежие данные.
+            *self.layouts_cache.lock() = None;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl KdeLayoutController {
+    fn try_switch_to(&self, layout: Layout) -> Result<()> {
         let layouts = self.query_layouts()?;
         let Some(index) = layouts.iter().position(|candidate| *candidate == layout) else {
             bail!(
@@ -63,9 +85,7 @@ impl LayoutController for KdeLayoutController {
 
         command_set_layout(&self.service, index)
     }
-}
 
-impl KdeLayoutController {
     fn query_layout_index(&self) -> Result<usize> {
         if let Some(index) = self.try_query_layout_index_zbus()? {
             return Ok(index);
@@ -146,7 +166,7 @@ impl KdeLayoutController {
 }
 
 fn command_query_layout_index(service: &str) -> Result<usize> {
-    if command_exists("qdbus6") {
+    if crate::command_exists("qdbus6") {
         let output = Command::new("qdbus6")
             .args([service, KDE_PATH, "getLayout"])
             .output()
@@ -191,7 +211,7 @@ fn command_query_layout_index(service: &str) -> Result<usize> {
 }
 
 fn command_query_layouts(service: &str) -> Result<Vec<Layout>> {
-    if command_exists("qdbus6") {
+    if crate::command_exists("qdbus6") {
         let output = Command::new("qdbus6")
             .args(["--literal", service, KDE_PATH, "getLayoutsList"])
             .output()
@@ -232,7 +252,7 @@ fn command_query_layouts(service: &str) -> Result<Vec<Layout>> {
 }
 
 fn command_set_layout(service: &str, index: usize) -> Result<()> {
-    if command_exists("qdbus6") {
+    if crate::command_exists("qdbus6") {
         let output = Command::new("qdbus6")
             .args([service, KDE_PATH, "setLayout", &index.to_string()])
             .output()
@@ -287,14 +307,6 @@ fn command_set_layout(service: &str, index: usize) -> Result<()> {
             stdout.trim()
         )
     }
-}
-
-fn command_exists(name: &str) -> bool {
-    Command::new("sh")
-        .args(["-lc", &format!("command -v {name} >/dev/null 2>&1")])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
 }
 
 fn parse_layout_code(code: &str) -> Option<Layout> {

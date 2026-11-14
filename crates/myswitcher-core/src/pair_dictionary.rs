@@ -218,18 +218,13 @@ impl PairDictionary {
     }
 
     /// Число пар в словаре.
+    ///
+    /// Пустого словаря не бывает: чтение файла без записей или с ошибкой
+    /// даёт `None` от `global()`, поэтому парный `is_empty()` — мёртвый
+    /// метод по построению (T4).
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    /// Всегда `false` — пустой словарь не строится (ошибка чтения даёт `None`).
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Записи словаря (для диагностики и тестов).
-    pub fn entries(&self) -> &[PairEntry] {
-        &self.entries
     }
 }
 

@@ -95,6 +95,17 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // T3 (e): прогрев словарей до старта бэкенда (аудит C18): холодная
+    // загрузка словарей (~90 мс на этой машине) и построение индекса
+    // автокоррекции не должны оплачиваться первым нажатием. После проверки
+    // single instance: выходящая копия словари не грузит.
+    lexicon::warmup();
+    if lexicon::are_dictionaries_loaded() {
+        info!("dictionaries warmed up");
+    } else {
+        warn!("external dictionaries not found; built-in fallback words are in use");
+    }
+
     // Initialize crash recovery manager
     let crash_manager = CrashRecoveryManager::new(paths.state_dir.clone());
 
@@ -131,7 +142,11 @@ async fn main() -> Result<()> {
 
     {
         let mut app = app.lock();
-        app.set_backend_name(args.mode.as_str());
+        let backend_mode = match args.mode {
+            RunMode::StdinDemo => BackendMode::StdinDemo,
+            RunMode::Configured | RunMode::Idle => app.config.backend.mode,
+        };
+        app.set_backend(args.mode.as_str(), backend_mode);
         // T4.3: восстановление после краша — флаг авто-режима возвращается
         // из crash-state (раньше он только логировался).
         if let Some(state) = &previous_crash_state {
@@ -172,17 +187,19 @@ async fn main() -> Result<()> {
                 let mut app = app.lock();
                 app.flush_dirty()?;
             }
-            server.abort();
-            let _ = std::fs::remove_file(&socket_path);
-            return Ok(());
         }
+        // T4 (b): пустой ввод (EOF без символов) — корректное завершение
+        // демона в stdin-demo режиме, а не простой с пустым бэкендом.
+        server.abort();
+        let _ = std::fs::remove_file(&socket_path);
+        return Ok(());
     } else if let Some(preferred_mode) = effective_backend_mode {
         if let Err(error) = spawn_backend_thread(app.clone(), preferred_mode, backend_stop.clone())
         {
             error!("failed to start interactive backend: {error:#}");
             let mut guard = app.lock();
             guard.last_error = Some(error.to_string());
-            guard.set_backend_name("backend-error");
+            guard.set_backend("backend-error", preferred_mode);
         }
     }
 
@@ -321,10 +338,7 @@ fn config_level_filter(level: &str) -> EnvFilter {
     // validate() only lets documented levels through; note that EnvFilter
     // treats an unknown bare word as a *target* with TRACE level, so the
     // level must be checked here rather than relying on parse errors.
-    if matches!(
-        level,
-        "trace" | "debug" | "info" | "warn" | "error" | "off"
-    ) {
+    if matches!(level, "trace" | "debug" | "info" | "warn" | "error" | "off") {
         EnvFilter::new(level)
     } else {
         EnvFilter::new("info")
@@ -469,10 +483,23 @@ async fn run_ipc_server(
             let response = match read_message::<ClientRequest>(&mut stream).await {
                 Ok(request) => {
                     wants_shutdown = matches!(request, ClientRequest::Shutdown);
-                    let response = {
+                    // T3 (c): под мьютексом — только быстрые шаги запроса.
+                    // flush_dirty (5 синхронных JSON-записей) выполняется после
+                    // drop(guard) по возвращённому dirty-флагу — как предписывает
+                    // комментарий app.rs («persist() after releasing any locks»);
+                    // мьютекс демона больше не держится на дисковом I/O в
+                    // обработчике запроса.
+                    let (response, needs_flush) = {
                         let mut app = app.lock();
                         app.handle_request(request, &mode)
                     };
+                    if needs_flush {
+                        let mut app = app.lock();
+                        if let Err(error) = app.flush_dirty() {
+                            error!("failed to flush daemon state after ipc request: {error:#}");
+                            app.last_error = Some(error.to_string());
+                        }
+                    }
                     response
                 }
                 Err(error) => {
@@ -583,12 +610,13 @@ mod tests {
         paths.ensure().expect("failed to create test dirs");
 
         let app = Arc::new(Mutex::new(
-            DaemonApp::load(
+            DaemonApp::from_config(
+                AppConfig::default(),
                 paths.config_path.clone(),
                 paths.clone(),
                 DaemonStats::default(),
             )
-            .expect("failed to load daemon app"),
+            .expect("failed to build daemon app"),
         ));
 
         let socket_path = temp.path().join("test.sock");
@@ -633,12 +661,13 @@ mod tests {
         paths.ensure().expect("failed to create test dirs");
 
         let app = Arc::new(Mutex::new(
-            DaemonApp::load(
+            DaemonApp::from_config(
+                AppConfig::default(),
                 paths.config_path.clone(),
                 paths.clone(),
                 DaemonStats::default(),
             )
-            .expect("failed to load daemon app"),
+            .expect("failed to build daemon app"),
         ));
 
         let socket_path = temp.path().join("test.sock");
@@ -683,12 +712,13 @@ mod tests {
         paths.ensure().expect("failed to create test dirs");
 
         let app = Arc::new(Mutex::new(
-            DaemonApp::load(
+            DaemonApp::from_config(
+                AppConfig::default(),
                 paths.config_path.clone(),
                 paths.clone(),
                 DaemonStats::default(),
             )
-            .expect("failed to load daemon app"),
+            .expect("failed to build daemon app"),
         ));
 
         let socket_path = temp.path().join("live.sock");

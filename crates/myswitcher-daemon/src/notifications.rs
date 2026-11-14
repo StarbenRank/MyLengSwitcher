@@ -16,7 +16,7 @@ use std::{
 };
 
 use myswitcher_core::Layout;
-use tracing::debug;
+use tracing::{debug, warn};
 use zbus::blocking::{Connection, Proxy};
 
 /// Дестинация стандартного сервиса уведомлений freedesktop.
@@ -48,14 +48,21 @@ pub struct SwitchNotifier {
 
 impl SwitchNotifier {
     /// Запускает поток-notifier и возвращает неблокирующий отправитель.
-    /// Поток живёт, пока жив `SwitchNotifier` (закрытие канала — сигнал выхода).
-    pub fn spawn() -> Self {
+    /// Поток живёт, пока жив `SwitchNotifier` (закрытие канала — сигнал
+    /// выхода). K4: сбой запуска потока — не паника, а тихий отказ: `None` +
+    /// warn-лог, уведомления просто не отправляются, ввод это не затрагивает.
+    pub fn spawn() -> Option<Self> {
         let (sender, receiver) = mpsc::channel();
-        thread::Builder::new()
+        match thread::Builder::new()
             .name("switch-notify".to_string())
             .spawn(move || run_notifier(receiver))
-            .expect("failed to spawn switch-notify thread");
-        Self { sender }
+        {
+            Ok(_) => Some(Self { sender }),
+            Err(error) => {
+                warn!("switch notifications unavailable: failed to spawn notifier thread: {error}");
+                None
+            }
+        }
     }
 
     /// Ставит уведомление в очередь без ожидания (цикл ввода не блокируется).
@@ -93,9 +100,12 @@ fn run_notifier(receiver: mpsc::Receiver<NotificationRequest>) {
     }
 }
 
-/// Один вызов `Notify`. Сигнатура (spec 1.2): app_name, replaces_id (0 — новое
-/// уведомление), app_icon, summary, body, actions, hints, expire_timeout (мс;
-/// 0 у части демонов означает «не скрывать», поэтому 0 запрещён конфигом).
+/// Один вызов `Notify`. Сигнатура (spec 1.2): app_name, replaces_id,
+/// app_icon, summary, body, actions, hints, expire_timeout (мс; 0 у части
+/// демонов означает «не скрывать», поэтому 0 запрещён конфигом).
+/// K4: `replaces_id = 1` — все замены обновляют один и тот же попап (id 1),
+/// а не плодят стопку уведомлений; демоны уведомлений трактуют замену
+/// несуществующего id как показ нового.
 fn send_notify(connection: &Connection, request: &NotificationRequest) -> anyhow::Result<()> {
     let proxy = Proxy::new(
         connection,
@@ -104,11 +114,13 @@ fn send_notify(connection: &Connection, request: &NotificationRequest) -> anyhow
         NOTIFICATIONS_INTERFACE,
     )?;
     let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+    /// K4: единственный id попапа, который обновляет каждая замена.
+    const REPLACES_ID: u32 = 1;
     let _notification_id: u32 = proxy.call(
         "Notify",
         &(
             APP_NAME,
-            0u32,
+            REPLACES_ID,
             "",
             APP_NAME,
             request.body.as_str(),
@@ -168,7 +180,7 @@ mod tests {
     fn notify_send_is_non_blocking_and_errors_are_swallowed() {
         // notify обязан ставить запрос в неблокирующий канал и не паниковать;
         // завершение потока (drop нотификатора) остаётся тихим.
-        let notifier = SwitchNotifier::spawn();
+        let notifier = SwitchNotifier::spawn().expect("notifier thread must spawn in tests");
         notifier.notify("test → тест (EN→RU)".to_string(), 4000);
         drop(notifier);
     }

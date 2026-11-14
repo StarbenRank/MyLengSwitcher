@@ -11,9 +11,6 @@ use std::time::{Duration, Instant};
 /// Default suppression window duration in milliseconds.
 const DEFAULT_SUPPRESSION_WINDOW_MS: u64 = 100;
 
-/// Delay between injected characters in milliseconds for stability.
-const INJECTION_DELAY_MS: u64 = 5;
-
 /// Thread-safe injection suppressor that tracks injection state
 /// and provides suppression window functionality.
 #[derive(Debug)]
@@ -27,76 +24,17 @@ struct SuppressorInner {
     injection_start: Option<Instant>,
     /// Suppression window duration
     suppression_window: Duration,
-    /// Count of injected characters in current session
-    injected_count: u64,
 }
 
 impl InjectionSuppressor {
     /// Creates a new InjectionSuppressor with default suppression window (100ms).
     pub fn new() -> Self {
-        Self::with_window(Duration::from_millis(DEFAULT_SUPPRESSION_WINDOW_MS))
-    }
-
-    /// Creates a new InjectionSuppressor with custom suppression window.
-    ///
-    /// # Arguments
-    /// * `window` - The suppression window duration
-    pub fn with_window(window: Duration) -> Self {
         Self {
             inner: Mutex::new(SuppressorInner {
                 injection_start: None,
-                suppression_window: window,
-                injected_count: 0,
+                suppression_window: Duration::from_millis(DEFAULT_SUPPRESSION_WINDOW_MS),
             }),
         }
-    }
-
-    /// Returns true if injection is currently suppressed.
-    ///
-    /// Injection is suppressed when an injection session has started
-    /// and the suppression window has not yet elapsed.
-    pub fn is_suppressed(&self) -> bool {
-        let inner = self.inner.lock();
-        match inner.injection_start {
-            Some(start) => start.elapsed() < inner.suppression_window,
-            None => false,
-        }
-    }
-
-    /// Marks the start of an injection session.
-    ///
-    /// This begins the suppression window during which keyboard events
-    /// should be ignored to prevent injection loops.
-    pub fn mark_injection_start(&self) {
-        let mut inner = self.inner.lock();
-        inner.injection_start = Some(Instant::now());
-    }
-
-    /// Increments the count of injected characters.
-    ///
-    /// This should be called after each character is injected.
-    pub fn increment_injected(&self) {
-        let mut inner = self.inner.lock();
-        inner.injected_count = inner.injected_count.saturating_add(1);
-    }
-
-    /// Returns the total count of injected characters.
-    pub fn get_injected_count(&self) -> u64 {
-        self.inner.lock().injected_count
-    }
-
-    /// Resets the suppressor state.
-    ///
-    /// This clears the injection start time and resets the injected count.
-    pub fn reset(&self) {
-        let mut inner = self.inner.lock();
-        inner.injection_start = None;
-        inner.injected_count = 0;
-    }
-
-    /// Returns the delay between injected characters for stability.
-    pub fn injection_delay() -> Duration {
-        Duration::from_millis(INJECTION_DELAY_MS)
     }
 }
 
@@ -118,8 +56,6 @@ impl Default for InjectionSuppressor {
 ///
 /// # Important
 /// This function ONLY checks and marks - it does NOT perform injection.
-/// The caller must call `mark_injection_start()` again before actual injection
-/// if there's any delay, to ensure the suppression window is properly set.
 pub fn should_inject(suppressor: &InjectionSuppressor) -> bool {
     let mut inner = suppressor.inner.lock();
 
@@ -130,13 +66,11 @@ pub fn should_inject(suppressor: &InjectionSuppressor) -> bool {
         } else {
             // Mark: start new injection session
             inner.injection_start = Some(Instant::now());
-            inner.injected_count = 0;
             true // Not suppressed - proceed and release lock
         }
     } else {
         // First injection - mark as started
         inner.injection_start = Some(Instant::now());
-        inner.injected_count = 0;
         true
     }
 }
@@ -198,55 +132,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_suppressor_new_not_suppressed() {
-        let suppressor = InjectionSuppressor::new();
-        assert!(!suppressor.is_suppressed());
-    }
-
-    #[test]
-    fn test_suppressor_mark_start_then_suppressed() {
-        let suppressor = InjectionSuppressor::new();
-        suppressor.mark_injection_start();
-        assert!(suppressor.is_suppressed());
-    }
-
-    #[test]
-    fn test_suppressor_window_expires() {
-        let suppressor = InjectionSuppressor::with_window(Duration::from_millis(50));
-        suppressor.mark_injection_start();
-        assert!(suppressor.is_suppressed());
-
-        std::thread::sleep(Duration::from_millis(60));
-        assert!(!suppressor.is_suppressed());
-    }
-
-    #[test]
-    fn test_increment_injected_count() {
-        let suppressor = InjectionSuppressor::new();
-        assert_eq!(suppressor.get_injected_count(), 0);
-
-        suppressor.increment_injected();
-        assert_eq!(suppressor.get_injected_count(), 1);
-
-        suppressor.increment_injected();
-        suppressor.increment_injected();
-        assert_eq!(suppressor.get_injected_count(), 3);
-    }
-
-    #[test]
-    fn test_reset_clears_state() {
-        let suppressor = InjectionSuppressor::new();
-        suppressor.mark_injection_start();
-        suppressor.increment_injected();
-        suppressor.increment_injected();
-
-        suppressor.reset();
-
-        assert!(!suppressor.is_suppressed());
-        assert_eq!(suppressor.get_injected_count(), 0);
-    }
-
-    #[test]
     fn test_safe_inject_text_performs_injection_when_not_suppressed() {
         let suppressor = InjectionSuppressor::new();
         let mut called = false;
@@ -259,13 +144,16 @@ mod tests {
         assert!(result.is_ok());
         assert!(result.unwrap());
         assert!(called);
-        assert!(suppressor.is_suppressed());
     }
 
     #[test]
     fn test_safe_inject_text_suppressed_when_already_injecting() {
         let suppressor = InjectionSuppressor::new();
-        suppressor.mark_injection_start();
+
+        // First successful injection opens the suppression window.
+        let first = safe_inject_text(&suppressor, "test", || Ok(()));
+        assert!(first.is_ok());
+        assert!(first.unwrap());
 
         let mut called = false;
         let result = safe_inject_text(&suppressor, "test", || {
@@ -287,25 +175,12 @@ mod tests {
         });
 
         assert!(result.is_err());
-        assert!(suppressor.is_suppressed());
-    }
 
-    #[test]
-    fn test_injection_delay_constant() {
-        let delay = InjectionSuppressor::injection_delay();
-        assert_eq!(delay, Duration::from_millis(5));
-    }
-
-    #[test]
-    fn test_custom_suppression_window() {
-        let short_window = Duration::from_millis(10);
-        let suppressor = InjectionSuppressor::with_window(short_window);
-
-        suppressor.mark_injection_start();
-        assert!(suppressor.is_suppressed());
-
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(!suppressor.is_suppressed());
+        // The suppressor remains marked after the error: an immediate retry
+        // within the suppression window is a no-op.
+        let retry = safe_inject_text(&suppressor, "test", || Ok(()));
+        assert!(retry.is_ok());
+        assert!(!retry.unwrap());
     }
 
     #[test]
@@ -325,14 +200,17 @@ mod tests {
 
         // CRITICAL: This must return immediately, not deadlock
         // If the mutex was held during injection, this would hang forever
-        let is_suppressed = suppressor.is_suppressed();
+        // Should be suppressed (injection started but failed): an immediate
+        // retry returns Ok(false) without blocking.
+        let retry = safe_inject_text(&suppressor, "test", || Ok(()));
+        assert!(retry.is_ok());
+        assert!(!retry.unwrap());
 
-        // Should be suppressed (injection started but failed)
-        assert!(is_suppressed);
-
-        // After window expires, should not be suppressed
+        // After window expires, injection proceeds again
         std::thread::sleep(Duration::from_millis(110));
-        assert!(!suppressor.is_suppressed());
+        let result = safe_inject_text(&suppressor, "test", || Ok(()));
+        assert!(result.is_ok());
+        assert!(result.unwrap());
     }
 
     #[test]
@@ -351,8 +229,11 @@ mod tests {
                     safe_inject_text(&suppressor, "test1", || Err(anyhow::anyhow!("error {}", i)));
                 assert!(result1.is_err());
 
-                // Should still be suppressed (window active)
-                assert!(suppressor.is_suppressed());
+                // Should still be suppressed (window active): an immediate
+                // retry is a no-op
+                let retry = safe_inject_text(&suppressor, "test1", || Ok(()));
+                assert!(retry.is_ok());
+                assert!(!retry.unwrap());
 
                 // Wait for window to expire
                 std::thread::sleep(Duration::from_millis(110));

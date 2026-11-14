@@ -23,8 +23,8 @@ use crate::lexicon;
 const DICT_FILE_NAME: &str = "yofikator.json";
 
 /// Встроенный fallback, когда `yofikator.json` недоступен, — историческая
-/// таблица из трёх слов.
-const FALLBACK_WORDS: &[(&str, &str)] = &[("все", "всё"), ("еще", "ещё"), ("елка", "ёлка")];
+/// таблица из двух слов.
+const FALLBACK_WORDS: &[(&str, &str)] = &[("еще", "ещё"), ("елка", "ёлка")];
 
 #[derive(Debug, Deserialize)]
 struct JsonYofikator {
@@ -65,7 +65,7 @@ impl Yofikator {
         Self::fallback()
     }
 
-    /// Встроенная минимальная таблица (три слова).
+    /// Встроенная минимальная таблица (два слова).
     fn fallback() -> Self {
         Self {
             words: FALLBACK_WORDS
@@ -102,9 +102,13 @@ pub fn yoficate(token: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_dictionary, yoficate, DICT_FILE_NAME, FALLBACK_WORDS, Yofikator};
+    use super::{load_dictionary, yoficate, Yofikator, DICT_FILE_NAME, FALLBACK_WORDS};
     use crate::lexicon::{dictionary_candidate_paths, LexiconSettings};
-    use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     fn temp_dir(name: &str) -> PathBuf {
         let unique = SystemTime::now()
@@ -121,7 +125,6 @@ mod tests {
             ("еще", "ещё"),
             ("идет", "идёт"),
             ("елка", "ёлка"),
-            ("все", "всё"),
             ("шел", "шёл"),
             ("пошел", "пошёл"),
             ("пришел", "пришёл"),
@@ -160,7 +163,6 @@ mod tests {
             ("днем", "днём"),
             ("причем", "причём"),
             ("поперек", "поперёк"),
-            ("звезды", "звёзды"),
         ];
         for (from, to) in cases {
             assert_eq!(yoficate(from).as_deref(), Some(to), "failed for {from:?}");
@@ -186,6 +188,32 @@ mod tests {
             "пример",
             "текст",
             "money",
+        ] {
+            assert_eq!(yoficate(token), None, "token {token:?} must not be touched");
+        }
+    }
+
+    /// Грамматические омонимы (аудит C32): е-форма может быть валидной
+    /// словоформой другого слова или другой граммемы, поэтому безусловная
+    /// ёфикация портила бы корректный текст («она села» → «она сёла»,
+    /// «свет звезды» → «свет звёзды», «все люди» → «всё люди»). Такие ключи
+    /// исключены из словаря и должны оставаться нетронутыми.
+    #[test]
+    fn skips_grammatical_homonyms() {
+        for token in [
+            "все",    // им. п. мн. ч. «весь»: «все люди»
+            "села",   // прош. время «сесть»: «она села»; род. п. «села́»
+            "осел",   // прош. время «осесть»: «ил осел на дне»
+            "звезды", // род. п. ед. ч. «звезды́»: «свет звезды»
+            "пчелы",  // род. п. ед. ч. «пчелы́»: «укус пчелы»
+            "озера",  // род. п. ед. ч. «озера́»
+            "ведра",  // род. п. ед. ч. «ведра́»
+            "ребра",  // род. п. ед. ч. «ребра́»: «перелом ребра»
+            "щеки",   // род. п. ед. ч. «щеки́»
+            "березы", // род. п. «берёзы» набирается без ё (список C32)
+            "свеклы", // род. п. «свёклы» набирается без ё (список C32)
+            "счета",  // им. п. мн. ч. «счета́»: «счета выставлены»
+            "почем",  // нареч. «почем» (разг.): «почем зря»
         ] {
             assert_eq!(yoficate(token), None, "token {token:?} must not be touched");
         }
@@ -220,7 +248,11 @@ mod tests {
         for (from, to) in &words {
             assert!(!from.contains('ё'), "ключ {from:?} должен быть е-формой");
             assert!(to.contains('ё'), "значение {to:?} должно содержать ё");
-            assert_eq!(*from, to.replace('ё', "е"), "пара {from}->{to} несогласована");
+            assert_eq!(
+                *from,
+                to.replace('ё', "е"),
+                "пара {from}->{to} несогласована"
+            );
         }
     }
 

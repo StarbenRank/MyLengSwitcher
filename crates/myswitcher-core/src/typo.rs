@@ -2,8 +2,9 @@
 //! Левенштейна ≤1.
 //!
 //! Два механизма, оба включаются флагом `engine.enable_typo_fix` и
-//! применяются в [`crate::engine::DecisionEngine::build_candidate`] до
-//! ёфикации и переноса регистра:
+//! применяются в [`crate::engine::DecisionEngine::build_candidate`] ПОСЛЕ
+//! ёфикации (аудит K5: ё-вариант имеет приоритет над автокоррекцией) и до
+//! переноса регистра:
 //!
 //! 1. [`fix_typo`] — точные пары «описка → слово» из курированных таблиц
 //!    ([`EN_TYPO_FIXES`], [`RU_TYPO_FIXES`], ~150 пар на язык). Таблица —
@@ -15,9 +16,12 @@
 //! 2. [`autocorrect_suggestion`] — если токен не найден ни в одном словаре
 //!    (en, ru, парном), ищем среди слов словаря соответствующей раскладки
 //!    с весом ≥ 6.0 кандидата на расстоянии Левенштейна ≤1, с приоритетом
-//!    замен соседних клавиш (qwerty/йцукен, см. [`crate::keyboard`]).
-//!    Поиск ограничен по длине токена и не сканирует словарь целиком
-//!    (см. [`crate::lexicon::LevenshteinIndex`]).
+//!    замен соседних клавиш (qwerty/йцукен, см. [`crate::keyboard`]). В
+//!    авто-режиме принимаются только механические правки — соседняя клавиша
+//!    либо вставка/удаление буквы рядом с намеченной клавишей (аудит K3:
+//!    валидные словоформы, которых нет в лемматизированном словаре, больше
+//!    не переписываются в леммы). Поиск ограничен по длине токена и не
+//!    сканирует словарь целиком (см. [`crate::lexicon::LevenshteinIndex`]).
 
 use crate::keyboard;
 use crate::lexicon::{self, NeighborCandidate, AUTOCORRECT_MAX_TOKEN_CHARS};
@@ -351,8 +355,9 @@ pub fn fix_typo(token: &str, layout: Layout) -> Option<&'static str> {
 
 /// Нижняя граница длины токена (в символах) для поиска по Левенштейну:
 /// слишком короткие токены не «исправляем» — риск ложных срабатываний на
-/// однобуквенных и двухбуквенных словах слишком велик.
-pub const AUTOCORRECT_MIN_TOKEN_CHARS: usize = 3;
+/// однобуквенных и двух-трёхбуквенных словах слишком велик (аудит K5:
+/// «гит» подменялось «щитом», хотя г и щ — не qwerty-соседи).
+pub const AUTOCORRECT_MIN_TOKEN_CHARS: usize = 4;
 
 /// Результат автокоррекции (T2.5): слово словаря на расстоянии 1 от токена.
 #[derive(Debug, Clone, PartialEq)]
@@ -371,7 +376,20 @@ pub struct AutocorrectSuggestion {
 /// приоритет у замен соседних клавиш, затем у большего словарного веса.
 /// Токены короче [`AUTOCORRECT_MIN_TOKEN_CHARS`] и длиннее
 /// [`AUTOCORRECT_MAX_TOKEN_CHARS`] не рассматриваются.
-pub fn autocorrect_suggestion(token: &str, layout: Layout) -> Option<AutocorrectSuggestion> {
+///
+/// `manual` — ручная конвертация по явному запросу пользователя: здесь
+/// принимается любой кандидат на расстоянии 1. В авто-режиме (`manual =
+/// false`, аудит K3/K5) принимаются только механические правки — замена
+/// на qwerty-соседнюю клавишу либо вставка/удаление буквы, правдоподобная
+/// как промах рядом с намеченной клавишей; замена несоседних клавиш
+/// (например, «слова»→«слово», а→о) или лишняя буква, не соседствующая с
+/// соседними («слова»→«сова») — это другое слово, а не описка, и не
+/// принимается.
+pub fn autocorrect_suggestion(
+    token: &str,
+    layout: Layout,
+    manual: bool,
+) -> Option<AutocorrectSuggestion> {
     match layout {
         Layout::EnUs | Layout::Ru => {}
         Layout::Other(_) => return None,
@@ -398,12 +416,77 @@ pub fn autocorrect_suggestion(token: &str, layout: Layout) -> Option<Autocorrect
     }
 
     let neighbors = lexicon::levenshtein1_neighbors(layout, &normalized);
-    best_neighbor(neighbors)
+    let candidates = if manual {
+        neighbors
+    } else {
+        // Аудит K3/K5: в auto-режиме дистанция-1 принимается только для
+        // механических правок (см. [`candidate_is_mechanical`]).
+        neighbors
+            .into_iter()
+            .filter(|candidate| candidate_is_mechanical(&normalized, candidate))
+            .collect()
+    };
+    best_neighbor(candidates)
+}
+
+/// Механическая правка (аудит K3/K5) — правдоподобная описка одним пальцем:
+/// замена на qwerty-соседнюю клавишу (`substitution` с `chars_adjacent ==
+/// true`) либо вставка/удаление буквы, где лишняя буква — qwerty-сосед
+/// соседних букв (см. [`mechanical_insertion_deletion`]).
+///
+/// Правки других классов — это не описка, а другое слово (валидная
+/// словоформа, отсутствующая в лемматизированном словаре: «слова»→«слово»,
+/// замена а→о; «слова»→«сова», лишняя л — не сосед с) — в auto-режиме не
+/// принимаются. В ручном режиме фильтр не применяется.
+fn candidate_is_mechanical(token: &str, candidate: &NeighborCandidate) -> bool {
+    match candidate.substitution {
+        Some((from, to)) => keyboard::chars_adjacent(from, to),
+        None => mechanical_insertion_deletion(token, &candidate.word),
+    }
+}
+
+/// Правдоподобие правки «вставка/удаление одной буквы»: лишняя буква должна
+/// быть qwerty-соседом ВСЕХ своих буквенных соседей в длинной строке —
+/// промах рядом с намеченной клавишей. Для «ждля»→«для» ж — сосед д
+/// (правдоподобно), для «слова»→«сова» л — не сосед с (а иного объяснения,
+/// кроме «другое слово», нет).
+///
+/// `false` и для правок, где лишнюю букву однозначно найти не удалось.
+fn mechanical_insertion_deletion(token: &str, candidate: &str) -> bool {
+    let token_chars: Vec<char> = token.chars().collect();
+    let candidate_chars: Vec<char> = candidate.chars().collect();
+    let (long, short) = match token_chars.len().cmp(&candidate_chars.len()) {
+        // Лишняя буква в токене (удаление): фланги — в токене.
+        std::cmp::Ordering::Greater => (&token_chars, &candidate_chars),
+        // Пропущенная буква (вставка): фланги — в кандидате.
+        std::cmp::Ordering::Less => (&candidate_chars, &token_chars),
+        // Равная длина — не вставка/удаление.
+        std::cmp::Ordering::Equal => return false,
+    };
+    if long.len() != short.len() + 1 {
+        return false;
+    }
+    let split = long
+        .iter()
+        .zip(short.iter())
+        .position(|(a, b)| a != b)
+        .unwrap_or(short.len());
+    // Правка ровно одной буквы: хвосты совпадают.
+    if long[split + 1..] != short[split..] {
+        return false;
+    }
+    let extra = long[split];
+    (split == 0 || keyboard::chars_adjacent(long[split - 1], extra))
+        && (split + 1 == long.len() || keyboard::chars_adjacent(long[split + 1], extra))
 }
 
 /// Выбор лучшего кандидата: сначала замены соседних клавиш (механическая
 /// описка одним пальцем), затем больший словарный вес; при равенстве —
 /// лексикографически меньшее слово (детерминизм).
+///
+/// Фильтр механических правок авто-режима применяется до выбора лучшего —
+/// в [`autocorrect_suggestion`] через [`candidate_is_mechanical`]; здесь
+/// остаются только механические кандидаты (в ручном режиме — все).
 fn best_neighbor(candidates: Vec<NeighborCandidate>) -> Option<AutocorrectSuggestion> {
     let mut best: Option<(bool, AutocorrectSuggestion)> = None;
     for candidate in candidates {
@@ -439,7 +522,10 @@ fn best_neighbor(candidates: Vec<NeighborCandidate>) -> Option<AutocorrectSugges
 
 #[cfg(test)]
 mod tests {
-    use super::{autocorrect_suggestion, best_neighbor, fix_typo, EN_TYPO_FIXES, RU_TYPO_FIXES};
+    use super::{
+        autocorrect_suggestion, best_neighbor, candidate_is_mechanical, fix_typo,
+        mechanical_insertion_deletion, EN_TYPO_FIXES, RU_TYPO_FIXES,
+    };
     use crate::lexicon::NeighborCandidate;
     use crate::models::Layout;
 
@@ -475,33 +561,59 @@ mod tests {
     fn unknown_layout_has_no_fixes() {
         assert_eq!(fix_typo("teh", Layout::Other("de".to_string())), None);
         assert_eq!(
-            autocorrect_suggestion("hellp", Layout::Other("de".to_string())),
+            autocorrect_suggestion("hellp", Layout::Other("de".to_string()), false),
             None
         );
     }
 
     #[test]
     fn autocorrect_fixes_extra_keyboard_char() {
-        // ждля → для: лишняя буква, слово «для» есть в словаре с весом ≥ 6.
-        let suggestion = autocorrect_suggestion("ждля", Layout::Ru).expect("ждля → для");
+        // ждля → для: лишняя буква (удаление — механическая правка), слово
+        // «для» есть в словаре с весом ≥ 6.
+        let suggestion = autocorrect_suggestion("ждля", Layout::Ru, false).expect("ждля → для");
         assert_eq!(suggestion.word, "для");
         assert!(!suggestion.qwerty_adjacent);
     }
 
     #[test]
     fn autocorrect_fixes_qwerty_neighbor_substitution() {
-        // tge → the: g и h — соседи по qwerty, замена приоритетнее веса.
-        let suggestion = autocorrect_suggestion("tge", Layout::EnUs).expect("tge → the");
-        assert_eq!(suggestion.word, "the");
+        // wprd → word: p и o — соседи по qwerty, замена приоритетнее веса
+        // (минимальная длина автокоррекции теперь 4, поэтому не «tge»).
+        let suggestion = autocorrect_suggestion("wprd", Layout::EnUs, false).expect("wprd → word");
+        assert_eq!(suggestion.word, "word");
         assert!(suggestion.qwerty_adjacent);
     }
 
     #[test]
     fn autocorrect_fixes_typo_on_layout_mapped_seed() {
         // hellp → hello (p и o — соседи по qwerty).
-        let suggestion = autocorrect_suggestion("hellp", Layout::EnUs).expect("hellp → hello");
+        let suggestion =
+            autocorrect_suggestion("hellp", Layout::EnUs, false).expect("hellp → hello");
         assert_eq!(suggestion.word, "hello");
         assert!(suggestion.qwerty_adjacent);
+    }
+
+    #[test]
+    fn autocorrect_auto_rejects_non_neighbor_substitution() {
+        // Аудит K3: «слова» — валидная словоформа, отсутствующая в
+        // лемматизированном словаре. Ни замена а→о («слово» — не qwerty-соседи),
+        // ни лишняя л («сова» — не сосед с) не механические: в auto-режиме
+        // кандидатов нет.
+        assert!(autocorrect_suggestion("слова", Layout::Ru, false).is_none());
+        // В ручном режиме дистанция-1 работает как раньше (лучший по весу).
+        let suggestion = autocorrect_suggestion("слова", Layout::Ru, true).expect("manual");
+        assert_eq!(suggestion.word, "слово");
+        assert!(!suggestion.qwerty_adjacent);
+    }
+
+    #[test]
+    fn autocorrect_auto_rejects_non_neighbor_substitution_git_shit() {
+        // Аудит K5: «гит»→«щит» — замена г→щ, а г и щ не qwerty-соседи
+        // (колонки 6 и 8 ряда йцукенгшщзхъ). В auto такая правка
+        // отвергается; к тому же 3 символа ниже нового минимума 4.
+        // (В тестовом окружении «гит» к тому же известен словарю — гейт
+        // «неизвестен везде»; здесь проверяется сам класс правки.)
+        assert!(autocorrect_suggestion("гит", Layout::Ru, false).is_none());
     }
 
     #[test]
@@ -518,7 +630,7 @@ mod tests {
             ("работа", Layout::Ru),
         ] {
             assert!(
-                autocorrect_suggestion(token, layout).is_none(),
+                autocorrect_suggestion(token, layout, false).is_none(),
                 "{token} must not be autocorrected"
             );
         }
@@ -526,18 +638,23 @@ mod tests {
 
     #[test]
     fn autocorrect_respects_length_bounds() {
-        // Слишком короткие и слишком длинные токены не рассматриваются.
-        assert!(autocorrect_suggestion("ад", Layout::Ru).is_none());
-        assert!(autocorrect_suggestion("to", Layout::EnUs).is_none());
-        assert!(autocorrect_suggestion("аcastleenormous", Layout::Ru).is_none());
-        assert!(autocorrect_suggestion("verylongtypotoken", Layout::EnUs).is_none());
+        // Слишком короткие и слишком длинные токены не рассматриваются;
+        // минимум поднят с 3 до 4 (аудит K5).
+        assert!(autocorrect_suggestion("ад", Layout::Ru, false).is_none());
+        assert!(autocorrect_suggestion("to", Layout::EnUs, false).is_none());
+        // Три символа — ниже нового минимума.
+        assert!(autocorrect_suggestion("тгк", Layout::Ru, false).is_none());
+        // Четыре символа — граница, рассматриваются.
+        assert!(autocorrect_suggestion("hellp", Layout::EnUs, false).is_some());
+        assert!(autocorrect_suggestion("аcastleenormous", Layout::Ru, false).is_none());
+        assert!(autocorrect_suggestion("verylongtypotoken", Layout::EnUs, false).is_none());
     }
 
     #[test]
     fn autocorrect_skips_pair_dictionary_tokens() {
         // ghbdtn — ключ парного словаря (ghbdtn → привет): автокоррект
         // не должен превращать его в похожее английское слово.
-        assert!(autocorrect_suggestion("ghbdtn", Layout::EnUs).is_none());
+        assert!(autocorrect_suggestion("ghbdtn", Layout::EnUs, false).is_none());
     }
 
     #[test]
@@ -559,6 +676,51 @@ mod tests {
         let best = best_neighbor(candidates).expect("candidate");
         assert_eq!(best.word, "the");
         assert!(best.qwerty_adjacent);
+    }
+
+    #[test]
+    fn mechanical_filter_rejects_non_neighbor_substitutions() {
+        // Аудит K3/K5: замена несоседних клавиш — не механическая описка.
+        // а→о («слова»→«слово») и г→щ («гит»→«щит», колонки 6 и 8 ряда
+        // йцукенгшщзхъ) — не соседи.
+        let candidate = |word: &str, substitution: Option<(char, char)>| NeighborCandidate {
+            word: word.to_string(),
+            weight: 8.99,
+            substitution,
+        };
+        assert!(!candidate_is_mechanical(
+            "слова",
+            &candidate("слово", Some(('а', 'о')))
+        ));
+        assert!(!candidate_is_mechanical(
+            "гит",
+            &candidate("щит", Some(('г', 'щ')))
+        ));
+        // Соседние клавиши — механическая правка.
+        assert!(candidate_is_mechanical(
+            "hellp",
+            &candidate("hello", Some(('p', 'o')))
+        ));
+    }
+
+    #[test]
+    fn mechanical_insertion_deletion_requires_flanking_qwerty_neighbors() {
+        // «ждля»→«для»: лишняя ж — сосед д (промах рядом с намеченной
+        // клавишей) — механическая правка.
+        assert!(mechanical_insertion_deletion("ждля", "для"));
+        // «слова»→«сова»: лишняя л — не сосед с; единственное объяснение —
+        // другое слово, а не описка (аудит K3: валидная словоформа).
+        assert!(!mechanical_insertion_deletion("слова", "сова"));
+        // «hellp»→«help»: лишняя l стоит рядом с дублем l — не сосед;
+        // «hellp»→«hell»: p не сосед l — отвергаются.
+        assert!(!mechanical_insertion_deletion("hellp", "help"));
+        assert!(!mechanical_insertion_deletion("hellp", "hell"));
+        // Пропущенная буква: «тел»→«тело» — о сосед л, правдоподобно.
+        assert!(mechanical_insertion_deletion("тел", "тело"));
+        // Не вставка/удаление одной буквы — не механическая правка этого
+        // класса (равная длина и дистанция 2).
+        assert!(!mechanical_insertion_deletion("слова", "слова"));
+        assert!(!mechanical_insertion_deletion("слова", "словами"));
     }
 
     #[test]

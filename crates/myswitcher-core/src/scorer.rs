@@ -60,12 +60,24 @@ fn mapped_cyrillic_ratio(token: &str, layout: Layout) -> f32 {
     }
 }
 
-pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> ScoreBreakdown {
+/// `learning_enabled` (`learning.enabled`, поле `EngineConfig.learning_enabled`):
+/// когда `false`, learning-компонента скоринга (`LearningStore::boost_for`)
+/// считается нулём — выученные поправки не влияют на решение.
+pub fn score_token(
+    token: &str,
+    layout: Layout,
+    learning: &LearningStore,
+    learning_enabled: bool,
+) -> ScoreBreakdown {
     let alpha_len = keyboard::alphabetic_len(token);
     let lexicon_score = lexicon::word_weight(layout.clone(), token);
     let ngram_score = lexicon::ngram_weight(layout.clone(), token);
     let script_score = keyboard::script_match_bonus(token, layout.clone());
-    let learning_score = learning.boost_for(token, layout.clone());
+    let learning_score = if learning_enabled {
+        learning.boost_for(token, layout.clone())
+    } else {
+        0.0
+    };
     let length_score = (alpha_len.min(12) as f32) * 0.12;
 
     // P2 FIX: Bonus for long tokens that become mostly Cyrillic when mapped to Russian
@@ -111,5 +123,27 @@ pub fn score_token(token: &str, layout: Layout, learning: &LearningStore) -> Sco
         length: length_score,
         penalties: penalty,
         tiny_nn: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::score_token;
+    use crate::learning::LearningStore;
+    use crate::models::Layout;
+
+    #[test]
+    fn learning_component_follows_learning_enabled() {
+        // learning.enabled=false: learning-компонента скоринга ровно 0,
+        // с флагом — boost_for выученной пары попадает в total.
+        let mut learning = LearningStore::default();
+        learning.observe("превет", "привет", Layout::Ru);
+
+        let with_boost = score_token("привет", Layout::Ru, &learning, true);
+        assert!(with_boost.learning > 0.0);
+
+        let without_boost = score_token("привет", Layout::Ru, &learning, false);
+        assert_eq!(without_boost.learning, 0.0);
+        assert!(without_boost.total < with_boost.total);
     }
 }

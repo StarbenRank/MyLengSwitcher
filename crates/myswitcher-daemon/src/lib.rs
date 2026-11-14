@@ -13,8 +13,3 @@ pub mod notifications;
 pub mod selected_text;
 pub mod sounds;
 pub mod stats;
-
-pub use app::DaemonApp;
-pub use crash_recovery::{CrashRecoveryManager, CrashState, CrashStats};
-pub use health::{BackendHealth, HealthStats};
-pub use stats::DaemonStats;

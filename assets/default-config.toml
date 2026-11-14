@@ -35,6 +35,11 @@ allow_manual_in_terminal = true
 # Enter (\n) поддерживает автозамену: слово и Enter стираются, слово
 # перенабирается в целевой раскладке, '\n' инжектируется заново.
 replace_on_enter = true
+# K14: авто-Replace remap-кандидата требует словарного output: в авто-режиме
+# переложенное слово (LayoutMapped) заменяется только если оно имеет вес в
+# словаре целевой раскладки или пришло из парного словаря (см. ниже).
+# Нормализационные правки (регистр, ёфикация) и ручной режим не ограничиваются.
+auto_requires_dict_output = true
 
 # Парный словарь ru<->en (T2.1): точные пары из dictionaries/pairs_ru_en.bin
 # (ghbdtn -> привет, руддщ -> hello). Файл ищется той же цепочкой путей, что
@@ -97,7 +102,6 @@ enable_evdev = true
 enable_x11 = true
 enable_wayland = true
 wayland_method = "auto"
-x11_method = "auto"
 kde_dbus_service = "org.kde.keyboard"
 monitored_devices = []
 excluded_window_classes = ["steam_app", "gamescope", "virt-manager"]
@@ -133,7 +137,6 @@ telemetry_enabled = false
 
 [tiny_nn]
 enabled = true
-mode = "assist"
 max_samples = 512
 train_on_manual_corrections = true
 train_on_false_positive_reverts = true
@@ -162,10 +165,12 @@ enabled = false
 volume = 70
 
 [notifications]
-# Popup-уведомление об автозамене (T3.1, аналог SwitchingNotification Caramba):
+# Popup-уведомление о конвертации (T3.1, аналог SwitchingNotification Caramba):
 # отправляется через org.freedesktop.Notifications в сессионную шину; если DBus
 # недоступен, отправка пропускается тихо. Тело вида «ghbdtn → привет (EN→RU)».
-enabled = true
+# K4: попап сопровождает ТОЛЬКО ручную конвертацию (хоткей/жест) — авто-замены
+# проходят без уведомлений; по умолчанию выключено.
+enabled = false
 # Время показа уведомления (мс), уходит в expire_timeout Notify
 # (паритет Caramba — 4 с).
 timeout_ms = 4000
@@ -186,6 +191,20 @@ singleshift_window_ms = 350
 # сбрасывается. Default off. Доступно только в X11-сессиях: Wayland
 # активное окно глобально не отдаёт.
 switch_to_en_on_focus = false
+# DoubleShift над выделением (K10, паритет Caramba): при включённом флаге
+# завершённый жест двойного Shift сначала читает primary selection (до
+# 500 мс); непустое выделение конвертируется по ConvertSelection-пути
+# (как по Ctrl+Pause), пустое или недоступное (нет xclip/xsel/wl-paste) —
+# по классическому пути: конвертация последнего набранного слова.
+# Выключенный флаг — всегда конвертация последнего слова, primary selection
+# не читается вовсе.
+doubleshift_selection = true
+# Главный выключатель жеста DoubleShift (K15, convert_last_word =
+# "DoubleShift"): при false демон не отслеживает тапы Shift вовсе —
+# стейт-машина жеста не запускается, одиночный тап (singleshift выше)
+# тоже не срабатывает; Shift остаётся обычным модификатором (системные
+# комбо вида Alt+Shift работают как раньше).
+double_shift_enabled = true
 
 [gui]
 language = "english"

@@ -24,7 +24,7 @@ the fly. It works entirely offline — no data ever leaves your machine.
 | Common-prefix backspace | Only the differing tail is retyped (`привvт` → backspaces only `vт`) |
 | Layout switch verification | After `switch_to` the daemon polls the real layout until the deadline (`engine.timings.*`), with retries |
 | Per-app timing profiles | `app_profiles` override injection/layout-switch delays for matched windows |
-| Learning engine | Frequent manual corrections boost their words (`learning.json`, ≤2.5) |
+| Learning engine | Frequent manual corrections boost their words (`learning.json`, ≤2.5); disable with `learning.enabled = false` |
 | Tiny neural assist | 25-feature NN nudges borderline decisions, trains in background on your corrections (`tiny_nn`) |
 | Exceptions | Words, applications, abbreviations and window classes never corrected |
 
@@ -165,7 +165,6 @@ stay `true`.
 | `backend.mode` | `"evdev"` | `stdin_demo`, `evdev`, `x11`, `x11_capture`, `wayland` |
 | `backend.enable_evdev` / `backend.enable_x11` / `backend.enable_wayland` | `true` | Backend enablement |
 | `backend.wayland_method` | `"auto"` | `auto`, `kde-dbus`, `gnome`, `sway-ipc`, `hyprland-ipc`, `evdev` |
-| `backend.x11_method` | `"auto"` | `auto`, `xkb`, `xrecord` |
 | `backend.kde_dbus_service` | `"org.kde.keyboard"` | KDE keyboard DBus service |
 | `backend.monitored_devices` | `[]` | Restrict evdev to specific devices |
 | `backend.excluded_window_classes` | `["steam_app", "gamescope", "virt-manager"]` | Windows never monitored |
@@ -180,13 +179,12 @@ stay `true`.
 | `exceptions.words` | `["git", "cargo", "sudo", "ssh"]` | Words never corrected |
 | `exceptions.apps` | `["steam_app", "gamescope"]` | Applications never corrected |
 | `exceptions.abbreviations` | `["api", "ui", "url"]` | Abbreviations never corrected |
-| `learning.enabled` | `true` | Frequency learning |
-| `learning.max_entries` | `2048` | Learning store size |
+| `learning.enabled` | `true` | Frequency learning; `false` zeroes the learning score component and stops observing corrections |
+| `learning.max_entries` | `2048` | Learning store cap (enforced on daemon load, reload and observe) |
 | `learning.observe_manual_corrections` | `true` | Learn from manual corrections |
 | `privacy.offline_only` | `true` | Must stay `true` (validated) |
 | `privacy.telemetry_enabled` | `false` | Must stay `false` (validated) |
 | `tiny_nn.enabled` | `true` | Tiny neural assist |
-| `tiny_nn.mode` | `"assist"` | Only `assist` is supported |
 | `tiny_nn.max_samples` | `512` | Training sample cap |
 | `tiny_nn.train_on_manual_corrections` | `true` | Learning source |
 | `tiny_nn.train_on_false_positive_reverts` | `true` | Learning source |
@@ -195,11 +193,11 @@ stay `true`.
 | `tiny_nn.background_training_interval_ms` | `30000` | Background SGD interval |
 | `tiny_nn.learning_rate` | `0.08` | SGD learning rate |
 | `debug.level` | `"info"` | `trace`…`off`; `RUST_LOG` takes precedence |
-| `debug.log_to_file` | `false` | Write `<state_dir>/logs/myswitcherd.log` |
+| `debug.log_to_file` | `true` | Write `<state_dir>/logs/myswitcherd.log` |
 | `sounds.enabled` | `false` | Play a sound on auto-replacement |
 | `sounds.sound_path` | *(unset)* | Custom RIFF/WAVE file (unset → bundled switch.wav) |
 | `sounds.volume` | `70` | 0–100 |
-| `notifications.enabled` | `true` | DBus popup on auto-replacement |
+| `notifications.enabled` | `false` | DBus popup on manual conversions (K4: auto-replacements stay silent) |
 | `notifications.timeout_ms` | `4000` | Popup expire timeout (Caramba parity) |
 | `features.singleshift` | `false` | Single Shift tap converts the last word |
 | `features.singleshift_window_ms` | `350` | Window to distinguish single tap from DoubleShift |

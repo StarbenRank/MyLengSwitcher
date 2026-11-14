@@ -2,7 +2,6 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     path::Path,
-    process::Command,
 };
 
 use myswitcher_config::{BackendConfig, BackendMode};
@@ -125,6 +124,7 @@ pub fn desktop_environment() -> Option<String> {
 pub fn compositor_name() -> Option<String> {
     match detect_wayland_flavor() {
         Some(WaylandFlavor::Kde) => Some("kde-plasma".to_string()),
+        Some(WaylandFlavor::Gnome) => Some("gnome-shell".to_string()),
         Some(WaylandFlavor::Sway) => Some("sway".to_string()),
         Some(WaylandFlavor::Hyprland) => Some("hyprland".to_string()),
         Some(WaylandFlavor::Generic) => Some("generic-wayland".to_string()),
@@ -186,7 +186,7 @@ pub fn has_writable_uinput() -> bool {
 pub fn probe_clipboard_capability() -> ClipboardCapability {
     let mut missing_tools = Vec::new();
     for tool in ["xclip", "xsel", "wl-copy", "wl-paste"] {
-        if !command_exists(tool) {
+        if !crate::command_exists(tool) {
             missing_tools.push(tool.to_string());
         }
     }
@@ -196,14 +196,15 @@ pub fn probe_clipboard_capability() -> ClipboardCapability {
         Some(ClipboardBackend::Xclip) => "xclip primary selection backend detected".to_string(),
         Some(ClipboardBackend::Xsel) => "xsel primary selection backend detected".to_string(),
         Some(ClipboardBackend::WlClipboard) => "wl-clipboard backend detected".to_string(),
-        Some(ClipboardBackend::Arboard) => "arboard native clipboard backend detected".to_string(),
         None => "no supported clipboard backend detected (xclip/xsel/wl-copy+wl-paste)".to_string(),
     };
 
     ClipboardCapability {
         available: backend.is_some(),
         backend: backend.map(|item| format!("{item:?}").to_ascii_lowercase()),
-        selected_text_supported: backend.is_some(),
+        // true только для бэкендов с настоящим primary selection
+        // (xclip/xsel/wl-paste); arboard CLIPBOARD выделение не читает.
+        selected_text_supported: backend.is_some_and(ClipboardBackend::supports_primary_selection),
         details,
         missing_tools,
     }
@@ -394,7 +395,7 @@ fn wayland_capabilities(
 
     match flavor {
         WaylandFlavor::Kde => {
-            let has_dbus = command_exists("qdbus6") || command_exists("gdbus");
+            let has_dbus = crate::command_exists("qdbus6") || crate::command_exists("gdbus");
             BackendCapabilities {
                 backend_name: "kde-dbus".to_string(),
                 support_level: if has_dbus {
@@ -422,7 +423,7 @@ fn wayland_capabilities(
             }
         }
         WaylandFlavor::Gnome => {
-            let has_gsettings = command_exists("gsettings");
+            let has_gsettings = crate::command_exists("gsettings");
             BackendCapabilities {
                 backend_name: "gnome-gsettings".to_string(),
                 support_level: if has_gsettings {
@@ -446,13 +447,13 @@ fn wayland_capabilities(
         }
         WaylandFlavor::Sway => BackendCapabilities {
             backend_name: "sway-ipc".to_string(),
-            support_level: if command_exists("swaymsg") {
+            support_level: if crate::command_exists("swaymsg") {
                 SupportLevel::Partial
             } else {
                 SupportLevel::ManualOnly
             },
             layout_query: false,
-            layout_switch: command_exists("swaymsg"),
+            layout_switch: crate::command_exists("swaymsg"),
             raw_input_capture: false,
             text_injection: false,
             active_window_info: false,
@@ -465,13 +466,13 @@ fn wayland_capabilities(
         },
         WaylandFlavor::Hyprland => BackendCapabilities {
             backend_name: "hyprland-ipc".to_string(),
-            support_level: if command_exists("hyprctl") {
+            support_level: if crate::command_exists("hyprctl") {
                 SupportLevel::Partial
             } else {
                 SupportLevel::ManualOnly
             },
             layout_query: false,
-            layout_switch: command_exists("hyprctl"),
+            layout_switch: crate::command_exists("hyprctl"),
             raw_input_capture: false,
             text_injection: false,
             active_window_info: false,
@@ -625,12 +626,4 @@ fn evdev_capabilities(
             ],
         },
     }
-}
-
-fn command_exists(name: &str) -> bool {
-    Command::new("sh")
-        .args(["-lc", &format!("command -v {name} >/dev/null 2>&1")])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
 }

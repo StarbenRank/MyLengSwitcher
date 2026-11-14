@@ -95,12 +95,6 @@ impl Default for NoopLayoutController {
     }
 }
 
-impl NoopLayoutController {
-    pub fn new(initial: Layout) -> Self {
-        Self { current: initial }
-    }
-}
-
 impl LayoutController for NoopLayoutController {
     fn backend_name(&self) -> &'static str {
         "noop"

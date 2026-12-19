@@ -1,0 +1,6 @@
+[toolchain]
+# Dated toolchain pin: a newer stable may bring new clippy lints
+# that fail untouched code (this happened with 1.100.0's drain_collect).
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+

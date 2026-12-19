@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.bin binary
+*.wav binary
+dictionaries/*.json linguist-generated=true

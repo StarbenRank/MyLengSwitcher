@@ -1,0 +1,29 @@
+# MySwitcher udev rules
+# Provides safe unprivileged access to /dev/input and /dev/uinput for myswitcher group
+# Install: copy to /etc/udev/rules.d/99-myswitcher.rules
+
+# Rules for keyboard input devices (/dev/input/event*)
+# Prefer least-privilege matching to real keyboard-class devices only.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*Keyboard*", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*keyboard*", GROUP="myswitcher", MODE="0660"
+
+# Rules for mouse input devices (/dev/input/event*)
+# The passive mouse reader needs these for click boundaries and selection gestures.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*Mouse*", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*mouse*", GROUP="myswitcher", MODE="0660"
+
+# Rules for touchpad input devices (/dev/input/event*)
+# Touchpads expose BTN_LEFT like mice; without these rules they stay in group
+# input and the passive selection reader cannot open them (L4a).
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*Touchpad*", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*TouchPad*", GROUP="myswitcher", MODE="0660"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{name}=="*touchpad*", GROUP="myswitcher", MODE="0660"
+
+# Rule for /dev/uinput - required for injecting corrected keystrokes
+# Multiple matches for compatibility across different kernel configurations
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="myswitcher", MODE="0660"
+KERNEL=="uinput", SUBSYSTEM=="input", GROUP="myswitcher", MODE="0660"
+KERNEL=="uinput", MODE="0660", GROUP="myswitcher"

@@ -1,0 +1,12 @@
+{
+  "metadata": {
+    "language": "ru",
+    "source": "curated",
+    "description": "Curated missing Russian lemmas for D3 mini-morphology v1",
+    "version": 1,
+    "created_by": "D3-IMPL"
+  },
+  "words": {
+    "баобаб": 8.0
+  }
+}

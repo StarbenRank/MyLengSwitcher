@@ -1,0 +1,35 @@
+[Unit]
+Description=MySwitcher keyboard layout daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/myswitcherd --mode configured
+Restart=on-failure
+RestartSec=2
+# systemd watchdog перезапускает daemon, если backend-heartbeat завис;
+# daemon шлёт READY=1/WATCHDOG=1 через sd_notify (NOTIFY_SOCKET).
+NotifyAccess=main
+WatchdogSec=2
+# Security hardening: conservative subset compatible with evdev/uinput,
+# Wayland/X11, D-Bus, clipboard helpers and sound-player subprocesses.
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# RUST_LOG при необходимости можно задать вручную (например, через
+# `systemctl --user edit myswitcherd`): он имеет приоритет над debug.level
+# из конфига и позволяет тонкую фильтрацию по целям.
+
+[Install]
+WantedBy=graphical-session.target

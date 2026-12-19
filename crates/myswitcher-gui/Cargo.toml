@@ -1,0 +1,22 @@
+[package]
+name = "myswitcher-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+gtk.workspace = true
+tokio.workspace = true
+tray-icon.workspace = true
+myswitcher-config = { path = "../myswitcher-config" }
+myswitcher-core = { path = "../myswitcher-core" }
+myswitcher-ipc = { path = "../myswitcher-ipc" }
+myswitcher-platform = { path = "../myswitcher-platform" }
+
+[[bin]]
+name = "myswitcher-gui"
+path = "src/main.rs"

@@ -1,0 +1,34 @@
+[package]
+name = "myswitcher-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+once_cell.workspace = true
+regex.workspace = true
+unicode-segmentation.workspace = true
+tracing.workspace = true
+
+[features]
+# Тестовая фикстура лексикона: фича включается явно, чтобы фикстурный слот и
+# install_test_lexicon попадали в сборку только для герметичных тестов.
+test-lexicon = []
+
+# Герметичные интеграционные тесты требуют фикстуру и запускаются под
+# `cargo test --workspace --features myswitcher-core/test-lexicon`.
+[[test]]
+name = "fixture_lexicon_hermetic"
+required-features = ["test-lexicon"]
+
+[[test]]
+name = "strict_force_gesture"
+required-features = ["test-lexicon"]
+
+[[test]]
+name = "wave4_relayout"
+required-features = ["test-lexicon"]
+

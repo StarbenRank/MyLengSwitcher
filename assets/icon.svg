@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="24" fill="#f4efe7"/>
+  <rect x="10" y="10" width="108" height="108" rx="18" fill="#1f4e79"/>
+  <rect x="64" y="10" width="54" height="108" rx="18" fill="#b84a2a"/>
+  <text x="31" y="76" font-size="42" font-family="DejaVu Sans Mono, monospace" fill="#ffffff">EN</text>
+  <text x="72" y="76" font-size="42" font-family="DejaVu Sans Mono, monospace" fill="#ffffff">RU</text>
+</svg>
+

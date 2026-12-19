@@ -1,0 +1,5009 @@
+{
+  "metadata": {
+    "description": "Independent golden sample for D3 mini-morphology v2 (Russian nominal wordforms: nouns and full adjectives)",
+    "count": 1000,
+    "scope": "russian_nominal_wordforms_v2"
+  },
+  "forms": [
+    {
+      "form": "человек",
+      "lemma": "человек",
+      "pos": "noun"
+    },
+    {
+      "form": "человека",
+      "lemma": "человек",
+      "pos": "noun"
+    },
+    {
+      "form": "люди",
+      "lemma": "человек",
+      "pos": "noun"
+    },
+    {
+      "form": "людей",
+      "lemma": "человек",
+      "pos": "noun"
+    },
+    {
+      "form": "ребёнок",
+      "lemma": "ребёнок",
+      "pos": "noun"
+    },
+    {
+      "form": "ребёнка",
+      "lemma": "ребёнок",
+      "pos": "noun"
+    },
+    {
+      "form": "дети",
+      "lemma": "ребёнок",
+      "pos": "noun"
+    },
+    {
+      "form": "детей",
+      "lemma": "ребёнок",
+      "pos": "noun"
+    },
+    {
+      "form": "друг",
+      "lemma": "друг",
+      "pos": "noun"
+    },
+    {
+      "form": "друга",
+      "lemma": "друг",
+      "pos": "noun"
+    },
+    {
+      "form": "друзья",
+      "lemma": "друг",
+      "pos": "noun"
+    },
+    {
+      "form": "друзей",
+      "lemma": "друг",
+      "pos": "noun"
+    },
+    {
+      "form": "брат",
+      "lemma": "брат",
+      "pos": "noun"
+    },
+    {
+      "form": "брата",
+      "lemma": "брат",
+      "pos": "noun"
+    },
+    {
+      "form": "братья",
+      "lemma": "брат",
+      "pos": "noun"
+    },
+    {
+      "form": "братьев",
+      "lemma": "брат",
+      "pos": "noun"
+    },
+    {
+      "form": "дерево",
+      "lemma": "дерево",
+      "pos": "noun"
+    },
+    {
+      "form": "дерева",
+      "lemma": "дерево",
+      "pos": "noun"
+    },
+    {
+      "form": "деревья",
+      "lemma": "дерево",
+      "pos": "noun"
+    },
+    {
+      "form": "деревьев",
+      "lemma": "дерево",
+      "pos": "noun"
+    },
+    {
+      "form": "стул",
+      "lemma": "стул",
+      "pos": "noun"
+    },
+    {
+      "form": "стула",
+      "lemma": "стул",
+      "pos": "noun"
+    },
+    {
+      "form": "стулья",
+      "lemma": "стул",
+      "pos": "noun"
+    },
+    {
+      "form": "стульев",
+      "lemma": "стул",
+      "pos": "noun"
+    },
+    {
+      "form": "лист",
+      "lemma": "лист",
+      "pos": "noun"
+    },
+    {
+      "form": "листа",
+      "lemma": "лист",
+      "pos": "noun"
+    },
+    {
+      "form": "листья",
+      "lemma": "лист",
+      "pos": "noun"
+    },
+    {
+      "form": "листьев",
+      "lemma": "лист",
+      "pos": "noun"
+    },
+    {
+      "form": "сын",
+      "lemma": "сын",
+      "pos": "noun"
+    },
+    {
+      "form": "сына",
+      "lemma": "сын",
+      "pos": "noun"
+    },
+    {
+      "form": "сыновья",
+      "lemma": "сын",
+      "pos": "noun"
+    },
+    {
+      "form": "сыновей",
+      "lemma": "сын",
+      "pos": "noun"
+    },
+    {
+      "form": "крыло",
+      "lemma": "крыло",
+      "pos": "noun"
+    },
+    {
+      "form": "крыла",
+      "lemma": "крыло",
+      "pos": "noun"
+    },
+    {
+      "form": "крылья",
+      "lemma": "крыло",
+      "pos": "noun"
+    },
+    {
+      "form": "крыльев",
+      "lemma": "крыло",
+      "pos": "noun"
+    },
+    {
+      "form": "перо",
+      "lemma": "перо",
+      "pos": "noun"
+    },
+    {
+      "form": "пера",
+      "lemma": "перо",
+      "pos": "noun"
+    },
+    {
+      "form": "перья",
+      "lemma": "перо",
+      "pos": "noun"
+    },
+    {
+      "form": "перьев",
+      "lemma": "перо",
+      "pos": "noun"
+    },
+    {
+      "form": "отец",
+      "lemma": "отец",
+      "pos": "noun"
+    },
+    {
+      "form": "отца",
+      "lemma": "отец",
+      "pos": "noun"
+    },
+    {
+      "form": "отцы",
+      "lemma": "отец",
+      "pos": "noun"
+    },
+    {
+      "form": "мать",
+      "lemma": "мать",
+      "pos": "noun"
+    },
+    {
+      "form": "матери",
+      "lemma": "мать",
+      "pos": "noun"
+    },
+    {
+      "form": "матерью",
+      "lemma": "мать",
+      "pos": "noun"
+    },
+    {
+      "form": "дочь",
+      "lemma": "дочь",
+      "pos": "noun"
+    },
+    {
+      "form": "дочери",
+      "lemma": "дочь",
+      "pos": "noun"
+    },
+    {
+      "form": "дочерью",
+      "lemma": "дочь",
+      "pos": "noun"
+    },
+    {
+      "form": "время",
+      "lemma": "время",
+      "pos": "noun"
+    },
+    {
+      "form": "времени",
+      "lemma": "время",
+      "pos": "noun"
+    },
+    {
+      "form": "времена",
+      "lemma": "время",
+      "pos": "noun"
+    },
+    {
+      "form": "имя",
+      "lemma": "имя",
+      "pos": "noun"
+    },
+    {
+      "form": "имени",
+      "lemma": "имя",
+      "pos": "noun"
+    },
+    {
+      "form": "имена",
+      "lemma": "имя",
+      "pos": "noun"
+    },
+    {
+      "form": "путь",
+      "lemma": "путь",
+      "pos": "noun"
+    },
+    {
+      "form": "пути",
+      "lemma": "путь",
+      "pos": "noun"
+    },
+    {
+      "form": "путём",
+      "lemma": "путь",
+      "pos": "noun"
+    },
+    {
+      "form": "день",
+      "lemma": "день",
+      "pos": "noun"
+    },
+    {
+      "form": "дня",
+      "lemma": "день",
+      "pos": "noun"
+    },
+    {
+      "form": "дни",
+      "lemma": "день",
+      "pos": "noun"
+    },
+    {
+      "form": "огонь",
+      "lemma": "огонь",
+      "pos": "noun"
+    },
+    {
+      "form": "огня",
+      "lemma": "огонь",
+      "pos": "noun"
+    },
+    {
+      "form": "огни",
+      "lemma": "огонь",
+      "pos": "noun"
+    },
+    {
+      "form": "камень",
+      "lemma": "камень",
+      "pos": "noun"
+    },
+    {
+      "form": "камня",
+      "lemma": "камень",
+      "pos": "noun"
+    },
+    {
+      "form": "камни",
+      "lemma": "камень",
+      "pos": "noun"
+    },
+    {
+      "form": "корень",
+      "lemma": "корень",
+      "pos": "noun"
+    },
+    {
+      "form": "корня",
+      "lemma": "корень",
+      "pos": "noun"
+    },
+    {
+      "form": "корни",
+      "lemma": "корень",
+      "pos": "noun"
+    },
+    {
+      "form": "конец",
+      "lemma": "конец",
+      "pos": "noun"
+    },
+    {
+      "form": "конца",
+      "lemma": "конец",
+      "pos": "noun"
+    },
+    {
+      "form": "концы",
+      "lemma": "конец",
+      "pos": "noun"
+    },
+    {
+      "form": "палец",
+      "lemma": "палец",
+      "pos": "noun"
+    },
+    {
+      "form": "пальца",
+      "lemma": "палец",
+      "pos": "noun"
+    },
+    {
+      "form": "пальцы",
+      "lemma": "палец",
+      "pos": "noun"
+    },
+    {
+      "form": "окно",
+      "lemma": "окно",
+      "pos": "noun"
+    },
+    {
+      "form": "окна",
+      "lemma": "окно",
+      "pos": "noun"
+    },
+    {
+      "form": "окон",
+      "lemma": "окно",
+      "pos": "noun"
+    },
+    {
+      "form": "письмо",
+      "lemma": "письмо",
+      "pos": "noun"
+    },
+    {
+      "form": "письма",
+      "lemma": "письмо",
+      "pos": "noun"
+    },
+    {
+      "form": "писем",
+      "lemma": "письмо",
+      "pos": "noun"
+    },
+    {
+      "form": "страна",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "страны",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "стране",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "страну",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "страной",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "стран",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "странам",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "странами",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "странах",
+      "lemma": "страна",
+      "pos": "noun"
+    },
+    {
+      "form": "книга",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книги",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книге",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книгу",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книгой",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книг",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книгам",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книгами",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "книгах",
+      "lemma": "книга",
+      "pos": "noun"
+    },
+    {
+      "form": "земля",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "земли",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "земле",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "землю",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "землёй",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "земель",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "землям",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "землями",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "землях",
+      "lemma": "земля",
+      "pos": "noun"
+    },
+    {
+      "form": "линия",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линии",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линию",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линией",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линий",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линиям",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линиями",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "линиях",
+      "lemma": "линия",
+      "pos": "noun"
+    },
+    {
+      "form": "свеча",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечи",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свече",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечу",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечой",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечей",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечам",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечами",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "свечах",
+      "lemma": "свеча",
+      "pos": "noun"
+    },
+    {
+      "form": "звезда",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звезды",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звезде",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звезду",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звездой",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звёзды",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звёзд",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звёздам",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звёздами",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "звёздах",
+      "lemma": "звезда",
+      "pos": "noun"
+    },
+    {
+      "form": "слеза",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезы",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезе",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезу",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезой",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слёзы",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слёз",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезам",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезами",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "слезах",
+      "lemma": "слеза",
+      "pos": "noun"
+    },
+    {
+      "form": "щека",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щеки",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щеке",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щекой",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щёки",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щёк",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щекам",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щеками",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "щеках",
+      "lemma": "щека",
+      "pos": "noun"
+    },
+    {
+      "form": "доска",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "доски",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "доске",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "доску",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "доской",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "досок",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "доскам",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "досками",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "досках",
+      "lemma": "доска",
+      "pos": "noun"
+    },
+    {
+      "form": "песня",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песни",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песне",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песню",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песней",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песен",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песням",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песнями",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "песнях",
+      "lemma": "песня",
+      "pos": "noun"
+    },
+    {
+      "form": "история",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "истории",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "историю",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "историей",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "историй",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "историям",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "историями",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "историях",
+      "lemma": "история",
+      "pos": "noun"
+    },
+    {
+      "form": "сосна",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "сосны",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "сосне",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "сосну",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "сосной",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "сосен",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "соснам",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "соснами",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "соснах",
+      "lemma": "сосна",
+      "pos": "noun"
+    },
+    {
+      "form": "задача",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задачи",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задаче",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задачу",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задачей",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задач",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задачам",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задачами",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "задачах",
+      "lemma": "задача",
+      "pos": "noun"
+    },
+    {
+      "form": "семья",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семьи",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семье",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семью",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семьёй",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семей",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семьям",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семьями",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "семьях",
+      "lemma": "семья",
+      "pos": "noun"
+    },
+    {
+      "form": "сестра",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сестры",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сестре",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сестру",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сестрой",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сёстры",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сестёр",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сёстрам",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сёстрами",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "сёстрах",
+      "lemma": "сестра",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчина",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчины",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчине",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчину",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчиной",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчин",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчинам",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчинами",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "мужчинах",
+      "lemma": "мужчина",
+      "pos": "noun"
+    },
+    {
+      "form": "чашка",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашки",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашке",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашку",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашкой",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашек",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашкам",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашками",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "чашках",
+      "lemma": "чашка",
+      "pos": "noun"
+    },
+    {
+      "form": "кухня",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухни",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухне",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухню",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухней",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухонь",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухням",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухнями",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "кухнях",
+      "lemma": "кухня",
+      "pos": "noun"
+    },
+    {
+      "form": "машина",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машины",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машине",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машину",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машиной",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машин",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машинам",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машинами",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "машинах",
+      "lemma": "машина",
+      "pos": "noun"
+    },
+    {
+      "form": "рука",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "руки",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "руке",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "руку",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "рукой",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "рук",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "рукам",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "руками",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "руках",
+      "lemma": "рука",
+      "pos": "noun"
+    },
+    {
+      "form": "статья",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статьи",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статье",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статью",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статьёй",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статей",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статьям",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статьями",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "статьях",
+      "lemma": "статья",
+      "pos": "noun"
+    },
+    {
+      "form": "стол",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "стола",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столу",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столом",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столе",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столы",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столов",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столам",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столами",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "столах",
+      "lemma": "стол",
+      "pos": "noun"
+    },
+    {
+      "form": "завод",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "завода",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводу",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводом",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводе",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводы",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводов",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводам",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводами",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "заводах",
+      "lemma": "завод",
+      "pos": "noun"
+    },
+    {
+      "form": "учебник",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебника",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебнику",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебником",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебнике",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебники",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебников",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебникам",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебниками",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "учебниках",
+      "lemma": "учебник",
+      "pos": "noun"
+    },
+    {
+      "form": "язык",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языка",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языку",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языком",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языке",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языки",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языков",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языкам",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языками",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "языках",
+      "lemma": "язык",
+      "pos": "noun"
+    },
+    {
+      "form": "писатель",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателя",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателю",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателем",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателе",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писатели",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателей",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателям",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателями",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "писателях",
+      "lemma": "писатель",
+      "pos": "noun"
+    },
+    {
+      "form": "словарь",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словаря",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словарю",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словарём",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словаре",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словари",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словарей",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словарям",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словарями",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "словарях",
+      "lemma": "словарь",
+      "pos": "noun"
+    },
+    {
+      "form": "музей",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музея",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музею",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музеем",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музее",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музеи",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музеев",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музеям",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музеями",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "музеях",
+      "lemma": "музей",
+      "pos": "noun"
+    },
+    {
+      "form": "трамвай",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамвая",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваю",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваем",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамвае",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваи",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваев",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваям",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваями",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "трамваях",
+      "lemma": "трамвай",
+      "pos": "noun"
+    },
+    {
+      "form": "врач",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врача",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачу",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачом",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "враче",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачи",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачей",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачам",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачами",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "врачах",
+      "lemma": "врач",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищ",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарища",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищу",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищем",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарище",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищи",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищей",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищам",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищами",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "товарищах",
+      "lemma": "товарищ",
+      "pos": "noun"
+    },
+    {
+      "form": "карандаш",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандаша",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандашу",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандашом",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандаше",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандаши",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандашей",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандашам",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандашами",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "карандашах",
+      "lemma": "карандаш",
+      "pos": "noun"
+    },
+    {
+      "form": "месяц",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяца",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцу",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцем",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяце",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцы",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцев",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцам",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцами",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "месяцах",
+      "lemma": "месяц",
+      "pos": "noun"
+    },
+    {
+      "form": "герой",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "героя",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "герою",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "героем",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "герое",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "герои",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "героев",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "героям",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "героями",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "героях",
+      "lemma": "герой",
+      "pos": "noun"
+    },
+    {
+      "form": "слово",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "слова",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "слову",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "словом",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "слове",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "слов",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "словам",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "словами",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "словах",
+      "lemma": "слово",
+      "pos": "noun"
+    },
+    {
+      "form": "место",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "места",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "месту",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "местом",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "месте",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "мест",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "местам",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "местами",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "местах",
+      "lemma": "место",
+      "pos": "noun"
+    },
+    {
+      "form": "дело",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "дела",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "делу",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "делом",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "деле",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "дел",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "делам",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "делами",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "делах",
+      "lemma": "дело",
+      "pos": "noun"
+    },
+    {
+      "form": "озеро",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озера",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озеру",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озером",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озере",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озёра",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озёр",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озёрам",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озёрами",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "озёрах",
+      "lemma": "озеро",
+      "pos": "noun"
+    },
+    {
+      "form": "море",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "моря",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "морю",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "морем",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "морей",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "морям",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "морями",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "морях",
+      "lemma": "море",
+      "pos": "noun"
+    },
+    {
+      "form": "поле",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "поля",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "полю",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "полем",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "полей",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "полям",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "полями",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "полях",
+      "lemma": "поле",
+      "pos": "noun"
+    },
+    {
+      "form": "здание",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "здания",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "зданию",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "зданием",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "здании",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "зданий",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "зданиям",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "зданиями",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "зданиях",
+      "lemma": "здание",
+      "pos": "noun"
+    },
+    {
+      "form": "платье",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платья",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платью",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платьем",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платьев",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платьям",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платьями",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "платьях",
+      "lemma": "платье",
+      "pos": "noun"
+    },
+    {
+      "form": "ночь",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "ночи",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "ночью",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "ночей",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "ночам",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "ночами",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "ночах",
+      "lemma": "ночь",
+      "pos": "noun"
+    },
+    {
+      "form": "дверь",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "двери",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "дверью",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "дверей",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "дверям",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "дверями",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "дверях",
+      "lemma": "дверь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетрадь",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетради",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетрадью",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетрадей",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетрадям",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетрадями",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "тетрадях",
+      "lemma": "тетрадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площадь",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площади",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площадью",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площадей",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площадям",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площадями",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "площадях",
+      "lemma": "площадь",
+      "pos": "noun"
+    },
+    {
+      "form": "кровать",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "кровати",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "кроватью",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "кроватей",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "кроватям",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "кроватями",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "кроватях",
+      "lemma": "кровать",
+      "pos": "noun"
+    },
+    {
+      "form": "жизнь",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "жизни",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "жизнью",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "жизней",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "жизням",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "жизнями",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "жизнях",
+      "lemma": "жизнь",
+      "pos": "noun"
+    },
+    {
+      "form": "мышь",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "мыши",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "мышью",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "мышей",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "мышам",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "мышами",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "мышах",
+      "lemma": "мышь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещь",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещи",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещью",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещей",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещам",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещами",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "вещах",
+      "lemma": "вещь",
+      "pos": "noun"
+    },
+    {
+      "form": "речь",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "речи",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "речью",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "речей",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "речам",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "речами",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "речах",
+      "lemma": "речь",
+      "pos": "noun"
+    },
+    {
+      "form": "цель",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "цели",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "целью",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "целей",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "целям",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "целями",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "целях",
+      "lemma": "цель",
+      "pos": "noun"
+    },
+    {
+      "form": "степь",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "степи",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "степью",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "степей",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "степям",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "степями",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "степях",
+      "lemma": "степь",
+      "pos": "noun"
+    },
+    {
+      "form": "часть",
+      "lemma": "часть",
+      "pos": "noun"
+    },
+    {
+      "form": "новый",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодой",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохой",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синий",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русский",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хороший",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большой",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивый",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простой",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городской",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последний",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгий",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежий",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужой",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старый",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морской",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранний",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихий",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжий",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добрый",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашний",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкий",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячий",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересный",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летний",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкий",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общий",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодный",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осенний",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкий",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующий",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплый",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожий",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлый",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючий",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлый",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистый",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умный",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильный",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важный",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "нового",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодого",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохого",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синего",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русского",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошего",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большого",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивого",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простого",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городского",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последнего",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгого",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежего",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужого",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старого",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морского",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "раннего",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихого",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжего",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "доброго",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашнего",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкого",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячего",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересного",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летнего",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкого",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общего",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодного",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осеннего",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкого",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующего",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплого",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожего",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлого",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючего",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлого",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистого",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умного",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильного",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важного",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новому",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодому",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохому",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синему",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русскому",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошему",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большому",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивому",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простому",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городскому",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последнему",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгому",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежему",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужому",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старому",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морскому",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "раннему",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихому",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжему",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "доброму",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашнему",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкому",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячему",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересному",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летнему",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкому",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общему",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодному",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осеннему",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкому",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующему",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплому",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожему",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлому",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючему",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлому",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистому",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умному",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильному",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важному",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новым",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодым",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохим",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синим",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русским",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошим",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большим",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивым",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простым",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городским",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последним",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгим",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежим",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужим",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старым",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морским",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранним",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихим",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжим",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добрым",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашним",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгким",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячим",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересным",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летним",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягким",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общим",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодным",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осенним",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громким",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующим",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплым",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожим",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлым",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючим",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлым",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистым",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умным",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильным",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важным",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новом",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодом",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохом",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синем",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русском",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошем",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большом",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивом",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простом",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городском",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последнем",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгом",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежем",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужом",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старом",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морском",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "раннем",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихом",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжем",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добром",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашнем",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгком",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячем",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересном",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летнем",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягком",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общем",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодном",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осеннем",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громком",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующем",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплом",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожем",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлом",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючем",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлом",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистом",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умном",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильном",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важном",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новая",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодая",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохая",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синяя",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русская",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошая",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большая",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивая",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простая",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городская",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последняя",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгая",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежая",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужая",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старая",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морская",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранняя",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихая",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжая",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добрая",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашняя",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкая",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячая",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересная",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летняя",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкая",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общая",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодная",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осенняя",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкая",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующая",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплая",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожая",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлая",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючая",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлая",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистая",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умная",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильная",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важная",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новой",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодую",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохую",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синей",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русской",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошей",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большую",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивой",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простую",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городскую",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последней",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгой",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежей",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужую",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старой",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морскую",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранней",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихой",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжей",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "доброй",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашней",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкой",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячей",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересной",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летней",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкой",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общей",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодной",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осенней",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкой",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующей",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплой",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожей",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлой",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючей",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлой",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистой",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умной",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильной",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важной",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новую",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодое",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохое",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синюю",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русскую",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошую",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большое",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивую",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простое",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городское",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последнюю",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгую",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежую",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужое",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старую",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морское",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "раннюю",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихую",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжую",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добрую",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашнюю",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкую",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячую",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересную",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летнюю",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкую",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общую",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодную",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осеннюю",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкую",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующую",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплую",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожую",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлую",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючую",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлую",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистую",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умную",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильную",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важную",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новое",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодые",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохие",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синее",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русское",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошее",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большие",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивое",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простые",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городские",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последнее",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгое",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежее",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужие",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старое",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морские",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "раннее",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихое",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжее",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "доброе",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашнее",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкое",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячее",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересное",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летнее",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкое",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общее",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодное",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осеннее",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкое",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующее",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплое",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожее",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлое",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючее",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлое",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистое",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умное",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильное",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важное",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новые",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодых",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохих",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синие",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русские",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошие",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "больших",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивые",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простых",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городских",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последние",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгие",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежие",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужих",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старые",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морских",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранние",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихие",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжие",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добрые",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашние",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгкие",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячие",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересные",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летние",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягкие",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общие",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодные",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осенние",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громкие",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующие",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплые",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожие",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлые",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючие",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлые",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистые",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умные",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильные",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важные",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новых",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "молодыми",
+      "lemma": "молодой",
+      "pos": "adjective"
+    },
+    {
+      "form": "плохими",
+      "lemma": "плохой",
+      "pos": "adjective"
+    },
+    {
+      "form": "синих",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русских",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хороших",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "большими",
+      "lemma": "большой",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивых",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "простыми",
+      "lemma": "простой",
+      "pos": "adjective"
+    },
+    {
+      "form": "городскими",
+      "lemma": "городской",
+      "pos": "adjective"
+    },
+    {
+      "form": "последних",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгих",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежих",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "чужими",
+      "lemma": "чужой",
+      "pos": "adjective"
+    },
+    {
+      "form": "старых",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "морскими",
+      "lemma": "морской",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранних",
+      "lemma": "ранний",
+      "pos": "adjective"
+    },
+    {
+      "form": "тихих",
+      "lemma": "тихий",
+      "pos": "adjective"
+    },
+    {
+      "form": "рыжих",
+      "lemma": "рыжий",
+      "pos": "adjective"
+    },
+    {
+      "form": "добрых",
+      "lemma": "добрый",
+      "pos": "adjective"
+    },
+    {
+      "form": "домашних",
+      "lemma": "домашний",
+      "pos": "adjective"
+    },
+    {
+      "form": "лёгких",
+      "lemma": "лёгкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "горячих",
+      "lemma": "горячий",
+      "pos": "adjective"
+    },
+    {
+      "form": "интересных",
+      "lemma": "интересный",
+      "pos": "adjective"
+    },
+    {
+      "form": "летних",
+      "lemma": "летний",
+      "pos": "adjective"
+    },
+    {
+      "form": "мягких",
+      "lemma": "мягкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "общих",
+      "lemma": "общий",
+      "pos": "adjective"
+    },
+    {
+      "form": "холодных",
+      "lemma": "холодный",
+      "pos": "adjective"
+    },
+    {
+      "form": "осенних",
+      "lemma": "осенний",
+      "pos": "adjective"
+    },
+    {
+      "form": "громких",
+      "lemma": "громкий",
+      "pos": "adjective"
+    },
+    {
+      "form": "следующих",
+      "lemma": "следующий",
+      "pos": "adjective"
+    },
+    {
+      "form": "тёплых",
+      "lemma": "тёплый",
+      "pos": "adjective"
+    },
+    {
+      "form": "похожих",
+      "lemma": "похожий",
+      "pos": "adjective"
+    },
+    {
+      "form": "весёлых",
+      "lemma": "весёлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "колючих",
+      "lemma": "колючий",
+      "pos": "adjective"
+    },
+    {
+      "form": "светлых",
+      "lemma": "светлый",
+      "pos": "adjective"
+    },
+    {
+      "form": "чистых",
+      "lemma": "чистый",
+      "pos": "adjective"
+    },
+    {
+      "form": "умных",
+      "lemma": "умный",
+      "pos": "adjective"
+    },
+    {
+      "form": "сильных",
+      "lemma": "сильный",
+      "pos": "adjective"
+    },
+    {
+      "form": "важных",
+      "lemma": "важный",
+      "pos": "adjective"
+    },
+    {
+      "form": "новыми",
+      "lemma": "новый",
+      "pos": "adjective"
+    },
+    {
+      "form": "синими",
+      "lemma": "синий",
+      "pos": "adjective"
+    },
+    {
+      "form": "русскими",
+      "lemma": "русский",
+      "pos": "adjective"
+    },
+    {
+      "form": "хорошими",
+      "lemma": "хороший",
+      "pos": "adjective"
+    },
+    {
+      "form": "красивыми",
+      "lemma": "красивый",
+      "pos": "adjective"
+    },
+    {
+      "form": "последними",
+      "lemma": "последний",
+      "pos": "adjective"
+    },
+    {
+      "form": "строгими",
+      "lemma": "строгий",
+      "pos": "adjective"
+    },
+    {
+      "form": "свежими",
+      "lemma": "свежий",
+      "pos": "adjective"
+    },
+    {
+      "form": "старыми",
+      "lemma": "старый",
+      "pos": "adjective"
+    },
+    {
+      "form": "ранними",
+      "lemma": "ранний",
+      "pos": "adjective"
+    }
+  ]
+}

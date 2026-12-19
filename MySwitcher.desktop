@@ -1,0 +1,13 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=MySwitcher
+Comment=Launch MySwitcher in portable desktop mode
+Exec=sh -c 'exec "$(dirname "$1")/run-myswitcher.sh"' sh %k
+TryExec=sh
+Icon=preferences-desktop-keyboard
+Terminal=false
+StartupNotify=true
+Categories=Utility;
+Keywords=keyboard;layout;input;switcher;
